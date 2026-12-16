@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+.pytest_cache/
+node_modules/
+frontend/lib/
+frontend/labextension/
+.jupyter/
+dist/

@@ -1,0 +1,86 @@
+.jp-Toolbar.lean-active-proof [data-jp-item-name="run"] {
+  display: none;
+}
+
+.jp-CodeCell.lean-marked {
+  --lean-accent: #087f78;
+}
+
+[data-jp-theme-light="false"] .jp-CodeCell.lean-marked {
+  --lean-accent: #5bd5c3;
+}
+
+.lean-marked .jp-InputArea-editor {
+  box-shadow: inset 3px 0 var(--lean-accent);
+}
+
+.lean-marked:not(.lean-live) .jp-InputArea-editor::after {
+  content: 'Proof cell   ·   Shift + Enter for live goals';
+  display: block;
+  padding: 4px 10px;
+  font: var(--jp-ui-font-size0) var(--jp-ui-font-family);
+  color: var(--lean-accent);
+}
+
+.lean-live > .jp-Cell-outputWrapper {
+  display: none;
+}
+
+.lean-proof {
+  --lean-state: var(--lean-accent);
+  margin: 4px 0 2px calc(var(--jp-cell-prompt-width) + 8px);
+  border: 1px solid var(--jp-border-color2);
+  border-left: 3px solid var(--lean-state);
+  border-radius: 2px;
+  color: var(--jp-ui-font-color1);
+  font: var(--jp-ui-font-size1) var(--jp-ui-font-family);
+}
+
+.lean-proof[data-state="open"] {
+  --lean-state: var(--jp-brand-color1);
+}
+
+.lean-proof[data-state="error"] {
+  --lean-state: var(--jp-error-color1);
+}
+
+.lean-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--lean-state) 7%, var(--jp-layout-color0));
+}
+
+.lean-title {
+  color: var(--lean-state);
+}
+
+.lean-status,
+.lean-location {
+  color: var(--jp-ui-font-color2);
+  font-size: var(--jp-ui-font-size0);
+}
+
+.lean-body {
+  max-height: 24em;
+  overflow: auto;
+  user-select: text;
+}
+
+.lean-body > * {
+  padding: 8px 10px;
+  border-top: 1px solid var(--jp-border-color3);
+}
+
+.lean-proof pre {
+  font: var(--jp-code-font-size)/1.5 var(--jp-code-font-family);
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lean-diagnostic[data-severity="1"] .lean-location {
+  color: var(--jp-error-color1);
+}

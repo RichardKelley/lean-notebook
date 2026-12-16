@@ -1,0 +1,19 @@
+[project]
+name = "lean-proof-notebook"
+version = "0.1.0"
+description = "A Lean 4 kernel and live proof cells for JupyterLab"
+requires-python = ">=3.11"
+dependencies = [
+    "ipykernel>=7,<8",
+    "jupyterlab>=4.5,<5",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "lean_notebook"
+
+[dependency-groups]
+dev = ["pytest>=8", "nbclient>=0.10", "jupyter-builder>=1.3,<2"]

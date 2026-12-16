@@ -1,0 +1,81 @@
+import pytest
+
+from lean_notebook.session import Session
+
+
+@pytest.fixture
+def lean():
+    session = Session()
+    try:
+        yield session
+    finally:
+        session.server.close()
+
+
+def test_execution_and_cell_local_output(lean):
+    assert not lean.check("def twice (n : Nat) := n + n", "a").failed
+    assert lean.check("#eval twice 21", "b").text() == "42"
+    assert lean.check("#check twice", "c").text() == "twice (n : Nat) : Nat"
+    bad = lean.check("-- typo\n#check missingName", "d")
+    assert bad.failed
+    assert bad.text().startswith("2:8: error:")
+    assert "missingName" in bad.text()
+    assert "d" not in lean.cells
+
+
+def test_editing_a_theorem_is_transactional(lean):
+    start = "theorem reflTest (n : Nat) : n = n := by"
+    done = start + "\n  rfl"
+    assert lean.check(start, "a").failed
+    preview = lean.check(done, "a", preview=True, cursor=len(done))
+    assert preview.goals == [] and not preview.failed
+    assert lean.check("#check reflTest", "b").failed
+    assert not lean.check(done, "a").failed
+    assert "reflTest" in lean.check("#check reflTest", "b").text()
+    assert lean.check(start, "a", preview=True, cursor=len(start)).goals == ["n : Nat\n⊢ n = n"]
+    assert lean.check(start, "a").failed
+    assert not lean.check("#check reflTest", "b").failed
+    assert not lean.check(done, "a").failed
+    assert list(lean.cells) == ["a", "b"]
+    assert not lean.check(done.replace("rfl", "exact rfl"), "a").failed
+    assert list(lean.cells) == ["a"]
+
+
+def test_goal_at_cursor_and_warning(lean):
+    src = "example (P Q : Prop) (h : P ∧ Q) : Q ∧ P := by\n  constructor\n  · exact h.2\n  · exact h.1"
+    lean.check("#eval 1", "a")
+    goals = lean.check(src, "b", preview=True, cursor=src.index("\n  ·")).goals
+    assert len(goals) == 2
+    assert goals[0].endswith("⊢ Q") and goals[1].endswith("⊢ P")
+    admitted = src.replace("exact h.1", "sorry")
+    result = lean.check(admitted, "b", preview=True, cursor=len(admitted))
+    assert "warning" in result.text() and "sorry" in result.text()
+
+
+def test_utf16_position_and_prefix(lean, monkeypatch):
+    lean.cells = {"a": "-- a\n-- b"}
+    code = "example : True := by\n  /- 𝔸 -/ trivial"
+
+    def inspect(source, position):
+        assert source == "-- a\n-- b\n\n" + code + "\n"
+        assert position == {"line": 4, "character": len("  /- 𝔸 -/") + 1}
+        return [], []
+
+    monkeypatch.setattr(lean.server, "check", inspect)
+    lean.check(code, "b", preview=True, cursor=code.index(" trivial"))
+
+
+def test_recover_after_server_exit(lean):
+    assert not lean.check("def answer := 42", "a").failed
+    lean.server.close()
+    assert lean.check("#eval answer", "b").text() == "42"
+
+
+def test_deleting_a_cell_discards_dependent_context(lean):
+    lean.check("def a := 1", "a")
+    lean.check("def b := a + 1", "b")
+    lean.check("def c := b + 1", "c")
+    lean.discard_deleted(["unexecuted", "b"])
+    assert list(lean.cells) == ["a"]
+    assert lean.check("#eval a", "test").text() == "1"
+    assert lean.check("#check c", "later").failed
