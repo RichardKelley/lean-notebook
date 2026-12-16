@@ -1,7 +1,3 @@
-.jp-Toolbar.lean-active-proof [data-jp-item-name="run"] {
-  display: none;
-}
-
 .jp-CodeCell.lean-marked {
   --lean-accent: #087f78;
 }
@@ -15,7 +11,7 @@
 }
 
 .lean-marked:not(.lean-live) .jp-InputArea-editor::after {
-  content: 'Proof cell   ·   Shift + Enter for live goals';
+  content: 'Proof cell   ·   Ctrl + Enter for live goals';
   display: block;
   padding: 4px 10px;
   font: var(--jp-ui-font-size0) var(--jp-ui-font-family);

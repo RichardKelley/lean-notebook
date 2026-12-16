@@ -1,6 +1,6 @@
 # Lean 4 in JupyterLab
 
-Open [Lean.ipynb](Lean.ipynb) for a short exercise with definitions, evaluation and two proofs.
+Open [Lean.ipynb](Lean.ipynb) for a short exercise with definitions, evaluation and proofs.
 The **Lean 4 (proof cells)** kernel checks Lean code. A separate JupyterLab extension adds
 Unicode input, syntax highlighting, indentation and an inline view of the goals at the cursor.
 
@@ -56,16 +56,18 @@ produces ℕ, but the bundled example uses `Nat` because it does not import Math
 
 ## Work on a proof
 
-1. Select a code cell and click **Proof cell** in the notebook toolbar. The sample's theorem
-   cells already have this setting.
-2. Enter a statement such as `example (n : Nat) : n = n := by`. Press **Shift + Enter** or
-   click the toolbar's **Run proof** triangle. An unfinished proof stays editable.
+1. In a Lean code cell, type `example (n : Nat) : n = n := by`.
+2. Press **Ctrl + Enter** to mark the cell as a proof, run it and keep editing in place.
+   This also works when the cell is selected in command mode.
 3. Press Enter after `by` and type `rfl`. The panel changes from `⊢ n = n` to **No goals**.
    Move the cursor back to the end of `by` to see the earlier goal.
-4. Run the cell again to apply changes. Click **Proof cell** again to return to ordinary code.
-   Clearing the output or restarting the kernel stops live checking until the next run.
+4. Press **Ctrl + Enter** again to apply your edits and stay in the cell. Use **Shift + Enter**
+   or the toolbar's **Run** button to execute and advance to the next cell. JupyterLab
+   creates a new cell when you reach the end of the notebook.
 
-A proof cell is a normal Jupyter code cell with `"leanProof": true` in its metadata.
+Use **Proof cell** in the toolbar to turn proof mode off or mark a cell without running it.
+A proof cell is a normal Jupyter code cell with `"leanProof": true` in its metadata. Clearing
+the output or restarting the kernel stops live checking until the next run.
 Opening a saved notebook leaves checking off until you run the cell. The panel shows a live
 preview. The notebook stores the output from the last explicit execution. After reopening,
 rerun the cells needed to restore the Lean context.

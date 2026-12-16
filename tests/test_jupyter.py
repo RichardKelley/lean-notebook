@@ -12,12 +12,16 @@ def test_sample_notebook():
     book = nbformat.read(path, as_version=4)
     nbformat.validate(book)
     assert book.metadata.kernelspec.name == KERNEL
-    assert sum(bool(c.metadata.get("leanProof")) for c in book.cells) == 2
+    proofs = [c.source for c in book.cells if c.metadata.get("leanProof")]
+    for name in ("swapAnd", "twice_succ"):
+        assert any(source.startswith(f"theorem {name} ") for source in proofs)
     NotebookClient(book, timeout=30).execute()
-    assert book.cells[2].outputs[0].text.strip() == "42"
-    assert "twice 21 = 42 ∧ twice 0 = 0 : Prop" in book.cells[3].outputs[0].text
-    assert "swapAnd" in book.cells[6].outputs[0].text
-    assert "twice_succ" in book.cells[-1].outputs[0].text
+    outputs = {c.source: c.outputs for c in book.cells if c.cell_type == "code"}
+    assert outputs["#eval twice 21"][0].text.strip() == "42"
+    proposition = "twice 21 = 42 ∧ twice 0 = 0"
+    assert f"{proposition} : Prop" in outputs[f"#check {proposition}"][0].text
+    assert "swapAnd" in outputs["#check swapAnd"][0].text
+    assert "twice_succ" in outputs["#check twice_succ"][0].text
 
 
 def test_proof_requests_through_jupyter():

@@ -4,7 +4,6 @@ import { CodeCell, type Cell } from '@jupyterlab/cells';
 import { IEditorExtensionRegistry, IEditorLanguageRegistry } from '@jupyterlab/codemirror';
 import { INotebookTracker, NotebookActions, type NotebookPanel } from '@jupyterlab/notebook';
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
-import { runIcon } from '@jupyterlab/ui-components';
 
 import { registerInput } from './input.js';
 import { registerLean } from './language.js';
@@ -14,10 +13,11 @@ function isProof(cell: Cell | null): cell is CodeCell {
   return cell instanceof CodeCell && cell.model.getMetadata('leanProof') === true;
 }
 
-function runProof(panel: NotebookPanel) {
-  const run = NotebookActions.run(panel.content, panel.sessionContext);
-  panel.content.mode = 'edit';
-  return run;
+function proofTarget(panel: NotebookPanel) {
+  const { activeCell, selectedCells } = panel.content;
+  return panel.sessionContext.session?.kernel?.name === 'lean_proof' &&
+    activeCell instanceof CodeCell && !activeCell.readOnly && selectedCells.length <= 1
+    ? activeCell : null;
 }
 
 function setup(panel: NotebookPanel) {
@@ -27,7 +27,7 @@ function setup(panel: NotebookPanel) {
   const button = new ToolbarButton({
     label: 'Proof cell',
     noFocusOnClick: true,
-    tooltip: 'Make this a proof cell, then run it to see live goals',
+    tooltip: 'Mark as a proof cell. Ctrl + Enter runs a proof in place.',
     pressedTooltip: 'Return to a regular Lean cell',
     onClick: () => {
       const cell = notebook.activeCell;
@@ -45,33 +45,13 @@ function setup(panel: NotebookPanel) {
   if (!panel.toolbar.insertAfter('cellType', 'lean-proof', button)) {
     panel.toolbar.addItem('lean-proof', button);
   }
-  // Only replace Run and Advance for a single selected proof. In particular,
-  // never advance past the last proof and accidentally insert a blank cell.
-  const runButton = new ToolbarButton({
-    icon: runIcon,
-    tooltip: 'Run proof and keep editing (Shift + Enter)',
-    noFocusOnClick: true,
-    onClick: () => {
-      runButton.pressed = false;
-      void runProof(panel);
-    }
-  });
-  const hasRun = panel.toolbar.insertBefore('run', 'lean-run', runButton);
-  if (!hasRun) {
-    runButton.dispose();
-  }
 
   function update() {
     const cell = notebook.activeCell;
     button.setHidden(!enabled());
-    button.enabled = enabled() && cell instanceof CodeCell;
+    button.enabled = enabled() && cell instanceof CodeCell && !cell.readOnly;
     button.pressed = isProof(cell);
-    const active = enabled() && isProof(cell) && notebook.selectedCells.length <= 1;
-    notebook.toggleClass('lean-active-proof', active);
-    if (hasRun) {
-      panel.toolbar.toggleClass('lean-active-proof', active);
-      runButton.setHidden(!active);
-    }
+    notebook.toggleClass('lean-can-run-proof', !!proofTarget(panel));
   }
 
   const watched = new WeakSet<Cell>();
@@ -91,6 +71,8 @@ function setup(panel: NotebookPanel) {
         cell.model.metadataChanged.connect((_, change) => {
           if (change.key === 'leanProof') {
             sync();
+          }
+          if (change.key === 'leanProof' || change.key === 'editable') {
             update();
           }
         }, cell);
@@ -161,20 +143,29 @@ const plugin: JupyterFrontEndPlugin<void> = {
 
     const command = 'lean-proof-cells:run';
     app.commands.addCommand(command, {
-      label: 'Run Lean Proof Cell',
+      label: 'Run Lean Proof and Keep Editing',
       execute: () => {
         const panel = tracker.currentWidget;
-        if (panel && isProof(panel.content.activeCell)) {
-          return runProof(panel);
+        const cell = panel && proofTarget(panel);
+        if (!panel || !cell) return;
+        // The kernel reads proof metadata when the execution is scheduled.
+        if (cell.model.getMetadata('leanProof') !== true) {
+          cell.model.setMetadata('leanProof', true);
         }
+        const run = NotebookActions.run(panel.content, panel.sessionContext);
+        // Restore focus immediately, without stealing it back when Lean replies.
+        panel.content.mode = 'edit';
+        cell.editor?.focus();
+        return run;
       }
     });
-    for (const keys of [['Shift Enter'], ['Ctrl Enter']]) {
-      for (const mode of ['editMode', 'commandMode']) {
-        app.commands.addKeyBinding({
-          command, keys, selector: `.jp-Notebook.lean-active-proof.jp-mod-${mode}`
-        });
-      }
+    // Match JupyterLab's two run-cell contexts. Leave Shift+Enter and the
+    // toolbar's Run and Advance action entirely under JupyterLab's control.
+    for (const selector of [
+      '.jp-Notebook.lean-can-run-proof.jp-mod-editMode',
+      '.jp-Notebook.lean-can-run-proof.jp-mod-commandMode:not(.jp-mod-readWrite) :focus'
+    ]) {
+      app.commands.addKeyBinding({ command, keys: ['Ctrl Enter'], selector });
     }
   }
 };

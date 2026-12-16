@@ -134,7 +134,7 @@ export class ProofView extends Widget {
       : hasError ? 'Lean error' : warning ? 'Check warnings' : goals ? 'No goals' : 'No tactic at cursor';
     this.status.textContent = committed && !this.cell.model.isDirty
       ? 'Live · Executed'
-      : failed ? 'Live · Draft' : 'Live · Shift + Enter to apply';
+      : failed ? 'Live · Draft' : 'Live · Ctrl + Enter to apply · Shift + Enter to apply and advance';
     for (const goal of goals ?? []) {
       this.body.append(element('pre', 'lean-goal', goal));
     }
