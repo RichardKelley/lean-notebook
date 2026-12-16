@@ -3,32 +3,48 @@
   "version": "0.1.0",
   "description": "Live Lean 4 proof cells in JupyterLab",
   "private": true,
+  "type": "module",
   "main": "lib/index.js",
   "style": "style.css",
   "scripts": {
+    "test": "tsc && node --test tests/*.test.mjs",
     "build": "tsc && jupyter-builder build . --core-package-file \"$(python -c 'import jupyterlab; print(jupyterlab.__path__[0])')/staging/package.json\""
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.10.0",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@jupyter/ydoc": "^4.2.1",
     "@jupyterlab/application": "^4.5.0",
     "@jupyterlab/apputils": "^4.6.0",
     "@jupyterlab/cells": "^4.5.0",
+    "@jupyterlab/codemirror": "^4.5.0",
     "@jupyterlab/notebook": "^4.5.0",
+    "@jupyterlab/settingregistry": "^4.6.7",
     "@jupyterlab/ui-components": "^4.5.0",
-    "@lumino/widgets": "^2.5.0",
-    "@codemirror/language": "^6.10.0",
-    "@jupyterlab/codemirror": "^4.5.0"
+    "@leanprover/unicode-input": "^0.1.13",
+    "@lumino/signaling": "^2.1.6",
+    "@lumino/widgets": "^2.5.0"
   },
   "devDependencies": {
     "@jupyter/builder": "^1.0.0",
     "typescript": "~5.9.3"
   },
   "overrides": {
-    "@jupyter/builder": { "glob": "^14.0.6 || ^15.0.0" },
-    "@jupyterlab/apputils": { "sanitize-html": "^2.17.8" },
-    "mermaid": { "katex": "^0.18.2 || ^0.19.0" }
+    "@jupyter/builder": {
+      "glob": "^14.0.6 || ^15.0.0"
+    },
+    "@jupyterlab/apputils": {
+      "sanitize-html": "^2.17.8"
+    },
+    "mermaid": {
+      "katex": "^0.18.2 || ^0.19.0"
+    }
   },
   "jupyterlab": {
     "extension": true,
+    "schemaDir": "schema",
     "outputDir": "labextension"
   }
 }

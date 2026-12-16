@@ -15,7 +15,8 @@ def test_sample_notebook():
     assert sum(bool(c.metadata.get("leanProof")) for c in book.cells) == 2
     NotebookClient(book, timeout=30).execute()
     assert book.cells[2].outputs[0].text.strip() == "42"
-    assert "swapAnd" in book.cells[5].outputs[0].text
+    assert "twice 21 = 42 ∧ twice 0 = 0 : Prop" in book.cells[3].outputs[0].text
+    assert "swapAnd" in book.cells[6].outputs[0].text
     assert "twice_succ" in book.cells[-1].outputs[0].text
 
 

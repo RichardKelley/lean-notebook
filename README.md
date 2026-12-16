@@ -1,8 +1,8 @@
 # Lean 4 in JupyterLab
 
 Open [Lean.ipynb](Lean.ipynb) for a short exercise with definitions, evaluation and two proofs.
-The **Lean 4 (proof cells)** kernel checks Lean code. A separate JupyterLab extension adds syntax
-highlighting, indentation and an inline view of the goals at the cursor.
+The **Lean 4 (proof cells)** kernel checks Lean code. A separate JupyterLab extension adds
+Unicode input, syntax highlighting, indentation and an inline view of the goals at the cursor.
 
 ## Start
 
@@ -22,6 +22,37 @@ After setup, use `make lab` to reopen the notebook. Stop the server with Ctrl+C 
 
 For a kernel-only setup, use `make kernel` followed by `make lab`. The sample still runs as
 ordinary Lean code without the extension. For a new notebook, select **Lean 4 (proof cells)**.
+
+## Type Lean symbols
+
+In a Lean code or proof cell, type a backslash followed by an abbreviation. The extension
+uses [Lean's VS Code Unicode library](https://www.npmjs.com/package/@leanprover/unicode-input).
+An underline marks the active abbreviation. Complete, unambiguous entries such as
+`\forall` (∀) and `\alpha` (α) expand immediately.
+
+| Try | Result |
+| --- | --- |
+| `\to` then **Tab** | → |
+| `\and` then **Space** | ∧ followed by a space |
+| `\alp` then **Tab** | α, the shortest match |
+| `\<>`, `\[[]]`, `\f<<>>` or `\norm` | ⟨⟩, ⟦⟧, «» or ‖‖ with the cursor inside |
+| `\\` | One literal backslash |
+
+Moving out of the abbreviation, typing a character that cannot continue it, or running
+the cell also finishes it. Press **Escape** to keep the literal text. Paste leaves text
+unchanged. Use **Undo** after a Tab conversion to recover the abbreviation.
+
+Hover over a symbol for its abbreviations. Open **∀** in the notebook toolbar or press
+**Ctrl+Alt+\\** (**⌘+Option+\\** on macOS) to search by name or glyph. Use the arrow keys
+and **Enter** to insert the selected symbol. In notebook command mode the shortcut defaults
+to copying it. Both actions are also in the command palette under **Lean**.
+
+In **Settings → Settings Editor → Lean Unicode Input** you can change the leader, turn off
+eager replacement, add languages or disable input. Markdown and other languages are off by
+default. Custom translations use keys without the leader. For example,
+`{"foo": "☺", "wrap": "⟨$CURSOR⟩"}` adds `\foo` and `\wrap`.
+The current Lean imports determine which symbols are valid in a proof. For example, `\nat`
+produces ℕ, but the bundled example uses `Nat` because it does not import Mathlib.
 
 ## Work on a proof
 
@@ -61,6 +92,8 @@ diagnostics and queries `$/lean/plainGoal` at the cursor. These inspections leav
 execution count unchanged. The extension discards stale responses.
 
 - `make test` runs the real Lean and Jupyter tests, including the example notebook.
+- `make test-frontend` type-checks the extension and tests Unicode editing against every
+  entry in the installed Lean abbreviation table. Run `make setup` first.
 - `make build` type-checks and rebuilds the installed extension after frontend edits.
   Refresh JupyterLab to load the new bundle. Use `make setup` after dependency changes.
 - Restart the kernel after Python edits. To verify the local installation, use

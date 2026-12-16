@@ -1,4 +1,4 @@
-.PHONY: setup kernel extension build lab test
+.PHONY: setup kernel extension build lab test test-frontend
 
 setup: kernel extension
 
@@ -20,3 +20,6 @@ lab:
 
 test: kernel
 	.venv/bin/python -m pytest -q
+
+test-frontend:
+	npm --prefix frontend test

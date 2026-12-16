@@ -1,0 +1,41 @@
+{
+  "title": "Lean Unicode Input",
+  "description": "Enter Unicode symbols with Lean abbreviations in notebook cells.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "enabled": {
+      "type": "boolean",
+      "title": "Enable Unicode input",
+      "default": true
+    },
+    "leader": {
+      "type": "string",
+      "title": "Leader",
+      "description": "Character that starts an abbreviation.",
+      "minLength": 1,
+      "maxLength": 1,
+      "pattern": "^[^\\r\\n\\uD800-\\uDFFF]$",
+      "default": "\\"
+    },
+    "eagerReplacementEnabled": {
+      "type": "boolean",
+      "title": "Replace complete, unambiguous abbreviations immediately",
+      "default": true
+    },
+    "customTranslations": {
+      "type": "object",
+      "title": "Custom translations",
+      "description": "Map identifiers without the leader to symbols. Include $CURSOR to set the insertion point.",
+      "additionalProperties": { "type": "string" },
+      "default": {}
+    },
+    "languages": {
+      "type": "array",
+      "title": "Notebook languages",
+      "description": "CodeMirror language names or MIME types. Add markdown to also use abbreviations in Markdown cells.",
+      "items": { "type": "string" },
+      "default": ["lean4", "lean"]
+    }
+  }
+}

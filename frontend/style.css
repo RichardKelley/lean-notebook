@@ -84,3 +84,36 @@
 .lean-diagnostic[data-severity="1"] .lean-location {
   color: var(--jp-error-color1);
 }
+
+.lean-abbreviation {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.lean-symbol-hint {
+  padding: 4px 8px;
+  max-width: 36em;
+  white-space: pre-wrap;
+  font: var(--jp-code-font-size)/1.6 var(--jp-code-font-family);
+}
+
+.lean-symbol-picker {
+  display: grid;
+  width: min(30em, 70vw);
+  gap: 8px;
+  color: var(--jp-ui-font-color2);
+}
+
+.lean-symbol-picker :is(input, select) {
+  width: 100%;
+  border: 1px solid var(--jp-border-color1);
+  background: var(--jp-input-background);
+  color: var(--jp-ui-font-color1);
+  padding: 6px;
+}
+
+.lean-symbol-picker option {
+  padding: 3px 6px;
+  font: var(--jp-code-font-size)/1.5 var(--jp-code-font-family);
+  white-space: pre;
+}

@@ -1,12 +1,14 @@
 import type { JupyterFrontEndPlugin } from '@jupyterlab/application';
-import { ToolbarButton } from '@jupyterlab/apputils';
+import { ICommandPalette, ToolbarButton } from '@jupyterlab/apputils';
 import { CodeCell, type Cell } from '@jupyterlab/cells';
-import { IEditorLanguageRegistry } from '@jupyterlab/codemirror';
+import { IEditorExtensionRegistry, IEditorLanguageRegistry } from '@jupyterlab/codemirror';
 import { INotebookTracker, NotebookActions, type NotebookPanel } from '@jupyterlab/notebook';
+import { ISettingRegistry } from '@jupyterlab/settingregistry';
 import { runIcon } from '@jupyterlab/ui-components';
 
-import { registerLean } from './language';
-import { ProofView } from './proof';
+import { registerInput } from './input.js';
+import { registerLean } from './language.js';
+import { ProofView } from './proof.js';
 
 function isProof(cell: Cell | null): cell is CodeCell {
   return cell instanceof CodeCell && cell.model.getMetadata('leanProof') === true;
@@ -143,11 +145,19 @@ function setup(panel: NotebookPanel) {
 const plugin: JupyterFrontEndPlugin<void> = {
   id: 'lean-proof-cells:plugin',
   autoStart: true,
-  requires: [INotebookTracker, IEditorLanguageRegistry],
-  activate(app, tracker: INotebookTracker, languages: IEditorLanguageRegistry) {
+  requires: [INotebookTracker, IEditorLanguageRegistry, IEditorExtensionRegistry,
+    ICommandPalette, ISettingRegistry],
+  activate(app, tracker: INotebookTracker, languages: IEditorLanguageRegistry,
+           extensions: IEditorExtensionRegistry, palette: ICommandPalette,
+           settings: ISettingRegistry) {
     registerLean(languages);
-    tracker.widgetAdded.connect((_, panel) => setup(panel));
-    tracker.forEach(setup);
+    const setupInput = registerInput(app, tracker, languages, extensions, palette, settings.load(plugin.id));
+    const setupPanel = (panel: NotebookPanel) => {
+      setup(panel);
+      setupInput(panel);
+    };
+    tracker.widgetAdded.connect((_, panel) => setupPanel(panel));
+    tracker.forEach(setupPanel);
 
     const command = 'lean-proof-cells:run';
     app.commands.addCommand(command, {
