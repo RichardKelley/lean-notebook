@@ -56,8 +56,9 @@ produces ℕ, but the bundled example uses `Nat` because it does not import Math
 
 ## Work on a proof
 
-1. In a Lean code cell, type `example (n : Nat) : n = n := by`.
-2. Press **Ctrl + Enter** to mark the cell as a proof, run it and keep editing in place.
+1. Choose **Proof cell** from the toolbar's cell-type dropdown. This marks the cell without
+   running it. Type `example (n : Nat) : n = n := by` in the cell.
+2. Press **Ctrl + Enter** to run the proof and keep editing in place.
    This also works when the cell is selected in command mode.
 3. Press Enter after `by` and type `rfl`. The panel changes from `⊢ n = n` to **No goals**.
    Move the cursor back to the end of `by` to see the earlier goal.
@@ -65,7 +66,13 @@ produces ℕ, but the bundled example uses `Nat` because it does not import Math
    or the toolbar's **Run** button to execute and advance to the next cell. JupyterLab
    creates a new cell when you reach the end of the notebook.
 
-Use **Proof cell** in the toolbar to turn proof mode off or mark a cell without running it.
+Long proofs scroll inside the editor so the live goals stay visible below it. The editor
+grows to about 55% of the notebook pane's height. Scroll within the goal panel to review
+earlier hypotheses or additional goals. Short proofs use only the space they need.
+
+Choose **Code** to turn off proof mode and keep the source and last execution output.
+In a regular code cell, **Ctrl + Enter** runs the cell in place without changing its type.
+
 A proof cell is a normal Jupyter code cell with `"leanProof": true` in its metadata. Clearing
 the output or restarting the kernel stops live checking until the next run.
 Opening a saved notebook leaves checking off until you run the cell. The panel shows a live

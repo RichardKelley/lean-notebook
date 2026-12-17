@@ -1,56 +1,47 @@
 import type { JupyterFrontEndPlugin } from '@jupyterlab/application';
-import { ICommandPalette, ToolbarButton } from '@jupyterlab/apputils';
+import { ICommandPalette, IToolbarWidgetRegistry } from '@jupyterlab/apputils';
 import { CodeCell, type Cell } from '@jupyterlab/cells';
 import { IEditorExtensionRegistry, IEditorLanguageRegistry } from '@jupyterlab/codemirror';
 import { INotebookTracker, NotebookActions, type NotebookPanel } from '@jupyterlab/notebook';
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
+import { ITranslator } from '@jupyterlab/translation';
 
+import { isProof, registerCellTypes } from './celltype.js';
 import { registerInput } from './input.js';
 import { registerLean } from './language.js';
 import { ProofView } from './proof.js';
 
-function isProof(cell: Cell | null): cell is CodeCell {
-  return cell instanceof CodeCell && cell.model.getMetadata('leanProof') === true;
-}
-
 function proofTarget(panel: NotebookPanel) {
   const { activeCell, selectedCells } = panel.content;
   return panel.sessionContext.session?.kernel?.name === 'lean_proof' &&
-    activeCell instanceof CodeCell && !activeCell.readOnly && selectedCells.length <= 1
+    isProof(activeCell) && !activeCell.readOnly && selectedCells.length <= 1
     ? activeCell : null;
 }
 
-function setup(panel: NotebookPanel) {
+function focusEditor(cell: CodeCell) {
+  const editor = cell.editor;
+  if (editor) {
+    editor.focus();
+    // Keep the cursor in view when running a long proof from command mode.
+    editor.revealPosition(editor.getCursorPosition());
+  }
+}
+
+function setup(panel: NotebookPanel, updateType: () => void) {
   const { content: notebook, sessionContext } = panel;
   const live = new Map<CodeCell, ProofView>();
   const enabled = () => sessionContext.session?.kernel?.name === 'lean_proof';
-  const button = new ToolbarButton({
-    label: 'Proof cell',
-    noFocusOnClick: true,
-    tooltip: 'Mark as a proof cell. Ctrl + Enter runs a proof in place.',
-    pressedTooltip: 'Return to a regular Lean cell',
-    onClick: () => {
-      const cell = notebook.activeCell;
-      if (cell instanceof CodeCell) {
-        if (cell.model.getMetadata('leanProof') === true) {
-          cell.model.deleteMetadata('leanProof');
-        } else {
-          cell.model.setMetadata('leanProof', true);
-        }
-        notebook.mode = 'edit';
-        cell.editor?.focus();
-      }
+  // A notebook in a split workspace may be much shorter than the window.
+  const viewport = new ResizeObserver(([entry]) => {
+    const height = entry.contentRect.height;
+    if (height > 0) {
+      notebook.node.style.setProperty('--lean-notebook-height', height + 'px');
     }
   });
-  if (!panel.toolbar.insertAfter('cellType', 'lean-proof', button)) {
-    panel.toolbar.addItem('lean-proof', button);
-  }
+  viewport.observe(notebook.outerNode);
+  panel.disposed.connect(() => viewport.disconnect());
 
   function update() {
-    const cell = notebook.activeCell;
-    button.setHidden(!enabled());
-    button.enabled = enabled() && cell instanceof CodeCell && !cell.readOnly;
-    button.pressed = isProof(cell);
     notebook.toggleClass('lean-can-run-proof', !!proofTarget(panel));
   }
 
@@ -71,6 +62,7 @@ function setup(panel: NotebookPanel) {
         cell.model.metadataChanged.connect((_, change) => {
           if (change.key === 'leanProof') {
             sync();
+            updateType();
           }
           if (change.key === 'leanProof' || change.key === 'editable') {
             update();
@@ -128,14 +120,15 @@ const plugin: JupyterFrontEndPlugin<void> = {
   id: 'lean-proof-cells:plugin',
   autoStart: true,
   requires: [INotebookTracker, IEditorLanguageRegistry, IEditorExtensionRegistry,
-    ICommandPalette, ISettingRegistry],
+    ICommandPalette, ISettingRegistry, IToolbarWidgetRegistry, ITranslator],
   activate(app, tracker: INotebookTracker, languages: IEditorLanguageRegistry,
            extensions: IEditorExtensionRegistry, palette: ICommandPalette,
-           settings: ISettingRegistry) {
+           settings: ISettingRegistry, toolbars: IToolbarWidgetRegistry, translator: ITranslator) {
     registerLean(languages);
+    const cellTypes = registerCellTypes(toolbars, translator);
     const setupInput = registerInput(app, tracker, languages, extensions, palette, settings.load(plugin.id));
     const setupPanel = (panel: NotebookPanel) => {
-      setup(panel);
+      setup(panel, () => cellTypes.get(panel)?.update());
       setupInput(panel);
     };
     tracker.widgetAdded.connect((_, panel) => setupPanel(panel));
@@ -148,19 +141,14 @@ const plugin: JupyterFrontEndPlugin<void> = {
         const panel = tracker.currentWidget;
         const cell = panel && proofTarget(panel);
         if (!panel || !cell) return;
-        // The kernel reads proof metadata when the execution is scheduled.
-        if (cell.model.getMetadata('leanProof') !== true) {
-          cell.model.setMetadata('leanProof', true);
-        }
         const run = NotebookActions.run(panel.content, panel.sessionContext);
         // Restore focus immediately, without stealing it back when Lean replies.
         panel.content.mode = 'edit';
-        cell.editor?.focus();
+        focusEditor(cell);
         return run;
       }
     });
-    // Match JupyterLab's two run-cell contexts. Leave Shift+Enter and the
-    // toolbar's Run and Advance action entirely under JupyterLab's control.
+    // Only override Ctrl+Enter for a single, explicitly marked proof cell.
     for (const selector of [
       '.jp-Notebook.lean-can-run-proof.jp-mod-editMode',
       '.jp-Notebook.lean-can-run-proof.jp-mod-commandMode:not(.jp-mod-readWrite) :focus'

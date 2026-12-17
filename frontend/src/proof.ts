@@ -27,6 +27,7 @@ export class ProofView extends Widget {
   private readonly heading = element('strong', 'lean-title');
   private readonly status = element('span', 'lean-status');
   private readonly body = element('div', 'lean-body');
+  private readonly resize = new ResizeObserver(() => this.revealProof());
   private timer?: number;
   private revision = 0;
   private pending = false;
@@ -42,6 +43,8 @@ export class ProofView extends Widget {
     const layout = cell.layout as PanelLayout;
     layout.insertWidget(layout.widgets.length - 1, this);
     cell.addClass('lean-live');
+    this.resize.observe(cell.node);
+    cell.node.addEventListener('focusin', this.revealProof);
     cell.model.sharedModel.changed.connect(this.onChange, this);
     cell.model.selections.changed.connect(this.refresh, this);
     this.refresh();
@@ -51,10 +54,27 @@ export class ProofView extends Widget {
     if (!this.isDisposed) {
       this.revision++;
       window.clearTimeout(this.timer);
+      this.resize.disconnect();
+      this.cell.node.removeEventListener('focusin', this.revealProof);
       this.cell.removeClass('lean-live');
       super.dispose();
     }
   }
+
+  // Reveal the whole input and goal panel when the focused proof grows.
+  // An asynchronous reply after Shift+Enter must never scroll us back.
+  private revealProof = () => {
+    const notebook = this.panel.content;
+    if (notebook.activeCell !== this.cell || !this.cell.editor?.hasFocus()) return;
+    const cell = this.cell.node.getBoundingClientRect();
+    const viewport = notebook.outerNode.getBoundingClientRect();
+    if (cell.top >= viewport.bottom || cell.bottom <= viewport.top || cell.height > viewport.height) {
+      return;
+    }
+    if (cell.top < viewport.top || cell.bottom > viewport.bottom) {
+      this.cell.node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  };
 
   private onChange(_: unknown, change: { sourceChange?: unknown }) {
     if (change.sourceChange) {
@@ -121,6 +141,8 @@ export class ProofView extends Widget {
   }
 
   private renderProof({ goals, messages, committed }: Proof) {
+    const previousGoal = this.body.querySelector('.lean-goal')?.textContent;
+    const previousScroll = this.body.scrollTop;
     this.body.replaceChildren();
     const failed = messages.some(m => m.severity === 1);
     const diagnostics = messages.filter(m =>
@@ -136,7 +158,14 @@ export class ProofView extends Widget {
       ? 'Live · Executed'
       : failed ? 'Live · Draft' : 'Live · Ctrl + Enter to apply · Shift + Enter to apply and advance';
     for (const goal of goals ?? []) {
-      this.body.append(element('pre', 'lean-goal', goal));
+      const pre = element('pre', 'lean-goal');
+      const target = goal.search(/^⊢/m);
+      if (target > 0) {
+        pre.append(goal.slice(0, target), element('span', 'lean-target', goal.slice(target)));
+      } else {
+        pre.textContent = goal;
+      }
+      this.body.append(pre);
     }
     for (const d of diagnostics) {
       const label = ['', 'Error', 'Warning', 'Info', 'Hint'][d.severity];
@@ -147,6 +176,18 @@ export class ProofView extends Widget {
         element('pre', '', d.message)
       );
       this.body.append(message);
+    }
+
+    // Show the first conclusion beneath a long context, leaving as many
+    // hypotheses as possible above it. Keep manual scrolling on refresh.
+    if (goals?.[0] === previousGoal) {
+      this.body.scrollTop = previousScroll;
+    } else {
+      const first = this.body.firstElementChild;
+      const target = first?.querySelector<HTMLElement>('.lean-target');
+      this.body.scrollTop = first && target
+        ? Math.max(0, Math.min(target.offsetTop, first.clientHeight - this.body.clientHeight))
+        : 0;
     }
   }
 }

@@ -10,12 +10,18 @@
   box-shadow: inset 3px 0 var(--lean-accent);
 }
 
-.lean-marked:not(.lean-live) .jp-InputArea-editor::after {
-  content: 'Proof cell   ·   Ctrl + Enter for live goals';
-  display: block;
-  padding: 4px 10px;
-  font: var(--jp-ui-font-size0) var(--jp-ui-font-family);
-  color: var(--lean-accent);
+/* Use CodeMirror's own scroll surface so cursor movement and the line
+   numbers stay in sync. Short cells still grow with their contents. */
+@media screen {
+  .lean-marked .jp-InputArea-editor .cm-scroller {
+    max-height: max(4lh, calc(var(--lean-notebook-height, 80vh) * 0.55));
+    overflow-y: auto;
+  }
+
+  .lean-proof .lean-body {
+    max-height: clamp(3lh, calc(var(--lean-notebook-height, 80vh) * 0.3), 24em);
+    overflow: auto;
+  }
 }
 
 .lean-live > .jp-Cell-outputWrapper {
@@ -60,8 +66,7 @@
 }
 
 .lean-body {
-  max-height: 24em;
-  overflow: auto;
+  position: relative;
   user-select: text;
 }
 

@@ -166,7 +166,7 @@ export function registerInput(
         void commands.execute(insert);
       }
     });
-    if (!panel.toolbar.insertAfter('lean-proof', 'lean-symbols', button)) {
+    if (!panel.toolbar.insertAfter('cellType', 'lean-symbols', button)) {
       panel.toolbar.addItem('lean-symbols', button);
     }
     const update = () => {
