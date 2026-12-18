@@ -3,7 +3,7 @@ from threading import Event
 import pytest
 
 from lean_notebook.effects import evaluations
-from lean_notebook.server import Superseded
+from lean_notebook.server import ServerError, Superseded
 from lean_notebook.session import Session
 
 
@@ -27,12 +27,54 @@ def test_execution_and_cell_local_output(lean):
     assert "d" not in lean.cells
 
 
+def test_dependencies_resolve_names_and_include_implicit_context(lean):
+    lean.check("def base := 42", "a")
+    lean.check("def answer := base", "b")
+    assert lean.check("def other (base : Nat) := base + 1", "local").dependencies == ()
+    assert lean.check('#eval "answer"', "string").dependencies == ()
+    assert lean.check("#eval answer", "value").dependencies == ("a", "b")
+    assert not lean.check("@[simp] theorem answer_eq : answer = 42 := rfl", "simp").failed
+    # Attributes can affect tactic search even without an explicit name.
+    proof = "example : True := by trivial"
+    assert lean.check(proof, "p", preview=True).dependencies == ("a", "b", "simp")
+
+
+def test_comments_and_strings_do_not_introduce_context(lean):
+    lean.check("-- notes only\n/- open Nat -/", "notes")
+    lean.check("-- inspect this type\n#check Nat", "query")
+    declaration = "/- /- nested -/\nimport Fake\nopen Nat\n-/\ndef seed := 3"
+    assert not lean.check(declaration, "a").failed
+    assert not lean.check('def label := r#"\nopen Nat\n"#', "text").failed
+    assert lean.check("def other := 42", "b").dependencies == ()
+    assert lean.check("#eval seed", "dependent").dependencies == ("a",)
+    assert lean.check("#eval other", "unrelated").dependencies == ("b",)
+    assert not lean.check(declaration.replace("3", "4"), "a").failed
+    # An import inside a comment must not drop the following declarations.
+    assert lean.check("#eval other", "unrelated").text() == "42"
+    lean.check("/- comment -/ open Nat", "scope")
+    assert lean.check("#check Nat", "final").dependencies == ("scope",)
+
+
+def test_dependencies_fall_back_to_context_when_highlights_fail(lean, monkeypatch):
+    lean.check("def base := 42", "a")
+    lean.check("def other := 1", "other")
+
+    def unavailable(*args):
+        raise ServerError("no reference data")
+
+    monkeypatch.setattr(lean.server, "reference_lines", unavailable)
+    result = lean.check("#eval base", "query")
+    assert result.text() == "42"
+    assert result.dependencies == ("a", "other")
+
+
 def test_unfinished_proof_does_not_publish_recovery_terms(lean):
     proof = "theorem «trial 𝔸» : True := by"
     assert lean.check(proof, "p", proof=True).pending == "open"
     code = '#check ("𝔸", «trial 𝔸»)\n#eval 42'
     result = lean.check(code, "query")
     assert result.blocked_by == ("«trial 𝔸»",)
+    assert result.dependencies == ("p",)
     assert "sorry" not in result.text() and "No goals" not in result.text()
     assert result.text().endswith("\n42")
     assert not lean.cells

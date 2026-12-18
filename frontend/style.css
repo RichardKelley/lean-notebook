@@ -106,6 +106,50 @@
   font-size: var(--jp-ui-font-size0);
 }
 
+.jp-CodeCell.lean-stale-output > .jp-Cell-outputWrapper {
+  position: relative;
+}
+
+/* Put the warning in Jupyter's output gutter, outside the saved output. */
+.lean-stale-label {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  width: var(--jp-cell-prompt-width);
+  text-align: right;
+}
+
+.lean-stale-label,
+.lean-proof.lean-stale .lean-status {
+  color: var(--jp-warn-color0);
+  font: 600 var(--jp-ui-font-size0) var(--jp-ui-font-family);
+  cursor: help;
+}
+
+.lean-stale-hint {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(40ch, 90vw);
+  border: 1px solid var(--jp-border-color2);
+  border-radius: 4px;
+  box-shadow: var(--jp-elevation-z4);
+  background: var(--jp-layout-color0);
+  color: var(--jp-ui-font-color1);
+  font: var(--jp-ui-font-size1)/1.5 var(--jp-ui-font-family);
+  white-space: normal;
+  text-align: left;
+  pointer-events: none;
+}
+
+.lean-proof.lean-stale,
+.lean-stale-output .jp-OutputArea-output {
+  --lean-state: var(--jp-warn-color1);
+}
+
 .lean-body {
   position: relative;
   user-select: text;

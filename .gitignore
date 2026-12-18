@@ -5,6 +5,7 @@ __pycache__/
 node_modules/
 frontend/lib/
 frontend/labextension/
+jupyter-data/share/jupyter/labextensions/
 frontend/test-results/
 frontend/playwright-report/
 .jupyter/

@@ -1,11 +1,12 @@
 """Execution order and cell-relative diagnostics, independent of Jupyter."""
 
 from dataclasses import dataclass
+from functools import cached_property
 import re
 from threading import Event
 from uuid import uuid4
 
-from .effects import evaluations, without_evaluations
+from .effects import command_text, evaluations, without_evaluations
 from .server import LeanServer, ServerError
 
 
@@ -43,6 +44,7 @@ class Result:
     manual: str | None = None
     remaining: tuple[str, ...] = ()
     blocked_by: tuple[str, ...] = ()
+    dependencies: tuple[str, ...] = ()
 
     @property
     def failed(self):
@@ -82,6 +84,11 @@ class Result:
 class Cell:
     source: str       # Original text, for detecting edits and reruns.
     context: str      # Text safe to replay with respect to explicit evaluations.
+    dependencies: tuple[str, ...]
+
+    @cached_property
+    def commands(self) -> str:
+        return command_text(self.context)
 
 
 def _prefix(cells: dict[str, Cell], stop: str | None = None) -> str:
@@ -140,6 +147,15 @@ def _scope_limit(keys: list[str], index: int, owners: list[str], symbols: list[d
 
 _HEADER = re.compile(r"^\s*(?:(?:public|meta)\s+)*(?:import|module|prelude)\b", re.MULTILINE)
 
+# These commands can influence elaboration without a reference to a named
+# declaration, e.g. a simp lemma or an instance found by typeclass search.
+_AMBIENT = re.compile(
+    r"(?m)^\s*(?:@\[|(?:(?:local|scoped|noncomputable|public|private)\s+)*"
+    r"(?:instance|attribute|notation|infix[lr]?|prefix|postfix|open|section|namespace|end|"
+    r"variable|universe|set_option|syntax|macro|macro_rules|elab|export|include|omit|"
+    r"class|structure|inductive|deriving)\b)"
+)
+
 
 class Session:
     def __init__(self):
@@ -149,6 +165,7 @@ class Session:
         # Unpublished names explain downstream errors. Never put an unfinished
         # declaration (or a placeholder for one) in the Lean document.
         self._pending: dict[str, set[str]] = {}
+        self._last_analysis: tuple[dict[str, Cell], str, tuple[str, ...]] | None = None
 
     def committed(self, key: str, code: str) -> bool:
         return key in self.cells and self.cells[key].source == code
@@ -184,13 +201,50 @@ class Session:
                 m["severity"] == 3 and "sorry" in m["message"] and _token(lines, m) == "#check"
             )]
 
+    def _dependencies(self, before: dict[str, Cell], code: str, offset: int,
+                      cancel: Event | None) -> tuple[str, ...]:
+        """Read the checked document before explicit evaluations are stripped."""
+        if not offset:
+            return ()
+        cached = self._last_analysis
+        if cached and cached[0] is before and cached[1] == code:
+            return cached[2]  # A cursor move only changes the focused goal.
+
+        owners = _line_owners(before)
+        named = set()
+        used = set()
+        for symbol in self.server.symbols(cancel):
+            pos = symbol["selectionRange"]["start"]
+            if pos["line"] >= offset or symbol["kind"] != 6:
+                continue
+            owner = owners[pos["line"]]
+            named.add(owner)
+            # Limit LSP requests to plausible matches. Highlights distinguish
+            # a real use from a comment, string or shadowing local variable.
+            name = symbol["name"].split(".")[-1].strip("«»")
+            if owner not in used and name != "example" and name in code:
+                lines = self.server.reference_lines(pos, cancel)
+                if not lines or any(line >= offset for line in lines):
+                    used.add(owner)
+        for owner, cell in before.items():
+            source = cell.commands
+            if source and (_HEADER.search(source) or _AMBIENT.search(source)
+                           or (owner not in named and not source.startswith(("#check ", "#print ")))):
+                used.add(owner)
+        # Flatten while the actual versions used by this check are known.
+        for owner in tuple(used):
+            used.update(before[owner].dependencies)
+        deps = tuple(owner for owner in before if owner in used)
+        self._last_analysis = before, code, deps
+        return deps
+
     def _without(self, key: str, cancel: Event | None) -> dict[str, Cell]:
         # Never put the old theorem in its own proof. Later cells may depend
         # on it, but independent helpers should still be in scope on a rerun.
         keys = list(self.cells)
         index = keys.index(key)
         previous = self.cells[key].context
-        if _HEADER.search(previous):
+        if _HEADER.search(self.cells[key].commands):
             # Imports must stay at the start of the Lean file.
             return {k: self.cells[k] for k in keys[:index]}
         if not any(self.cells[k].context for k in keys[index + 1:]):
@@ -347,6 +401,15 @@ class Session:
         result = Result(goals, messages)
         if result.failed:
             self._classify(result, key, code, proof or preview)
+        try:
+            result.dependencies = self._dependencies(before, code, offset, cancel)
+        except ServerError:
+            # Reference data is optional. Preserve the result of this run
+            # (including IO) and assume it used all of the preceding context.
+            result.dependencies = tuple(k for k, cell in before.items() if cell.context)
+        if result.blocked_by:
+            result.dependencies += tuple(k for k, names in self._pending.items()
+                                         if k != key and names.intersection(result.blocked_by))
         if not preview:
             self._pending.pop(key, None)
             if result.pending:
@@ -358,5 +421,5 @@ class Session:
             if effects.commands:
                 ranges, symbols = self.server.command_ranges()
                 context = without_evaluations(code, effects, ranges, symbols, offset)
-            self.cells = {**before, key: Cell(code, context)}
+            self.cells = {**before, key: Cell(code, context, result.dependencies)}
         return result

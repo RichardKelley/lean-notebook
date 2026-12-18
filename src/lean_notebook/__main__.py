@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from importlib.metadata import version
 from threading import Event, Lock, current_thread
 
 from ipykernel.kernelapp import IPKernelApp
@@ -19,8 +20,8 @@ class Draft:
 
 
 class LeanKernel(Kernel):
-    implementation = "lean-proof-notebook"
-    implementation_version = "0.1.0"
+    implementation = "lean-notebook"
+    implementation_version = version(implementation)
     language_info = {
         "name": "lean", "version": "4", "mimetype": "text/x-lean",
         "file_extension": ".lean", "pygments_lexer": "lean4",
@@ -91,6 +92,9 @@ class LeanKernel(Kernel):
 
     def finish_metadata(self, parent, metadata, reply_content):
         # Keep editor annotations out of saved notebook outputs.
+        dependencies = reply_content.pop("_lean_dependencies", None)
+        if dependencies is not None:
+            metadata["leanDependencies"] = dependencies
         diagnostics = reply_content.pop("_lean_diagnostics", None)
         if diagnostics:
             metadata["leanDiagnostics"] = diagnostics
@@ -110,11 +114,13 @@ class LeanKernel(Kernel):
         # Deletion retires hints about missing names, never committed state.
         self.lean.forget_pending(metadata.get("deletedCells", []))
         diagnostics = []
+        dependencies = None
         pending = None
         try:
             proof = metadata.get("leanProof") is True
             result = self.lean.check(code, cell_id, proof=proof, cursor=len(code) if proof else None)
             text = result.text()
+            dependencies = result.dependencies
             failed = result.failed
             pending = result.pending
             diagnostics = [m for m in result.messages
@@ -123,7 +129,8 @@ class LeanKernel(Kernel):
             text = str(exc) or "Lean interrupted"
             failed = True
 
-        reply = {"execution_count": self.execution_count, "_lean_diagnostics": diagnostics}
+        reply = {"execution_count": self.execution_count, "_lean_diagnostics": diagnostics,
+                 "_lean_dependencies": dependencies}
         if pending:
             # Jupyter aborts queued cells on an error reply. Publish the
             # unfinished state as a saved output and leave the queue intact.
@@ -179,9 +186,11 @@ class LeanKernel(Kernel):
         if not cell_id:
             return {"status": "ok", "found": False, "data": {}, "metadata": {}}
 
+        metadata = {}
         try:
             with self._draft(parent) as cancel:
                 result = self.lean.check(code, cell_id, preview=True, cursor=cursor_pos, cancel=cancel)
+            metadata["leanDependencies"] = result.dependencies
             data = {
                 "goals": result.goals,
                 "messages": result.messages,
@@ -195,7 +204,7 @@ class LeanKernel(Kernel):
             return {"status": "ok", "found": False, "data": {}, "metadata": {}}
         except (ServerError, OSError, KeyboardInterrupt) as exc:
             data = {"error": str(exc) or "Lean interrupted"}
-        return {"status": "ok", "found": True, "metadata": {},
+        return {"status": "ok", "found": True, "metadata": metadata,
                 "data": {"application/vnd.lean.proof+json": data}}
 
     async def do_shutdown(self, restart):

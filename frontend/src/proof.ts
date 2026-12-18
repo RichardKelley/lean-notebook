@@ -49,6 +49,60 @@ export function syncProofOutput(cell: CodeCell) {
   cell.toggleClass('lean-pending', state === 'blocked' || (proof && state === 'open'));
 }
 
+// A native title may never appear. Keep the explanation attached to the
+// badge, but show it above the notebook's clipped and scrolling cell areas.
+function updateStaleLabel(label: HTMLElement, reason?: string) {
+  if (label.getAttribute('aria-description') === (reason ?? null)) return false;
+  label.textContent = reason ? 'Stale' : 'Live';
+  if (!reason) {
+    label.removeAttribute('aria-description');
+    label.removeAttribute('tabindex');
+    label.onmouseenter = label.onfocus = null;
+    label.onmouseleave = label.onblur = label.onkeydown = null;
+    return true;
+  }
+  label.setAttribute('aria-description', reason);
+  label.tabIndex = 0;
+  label.onmouseenter = label.onfocus = () => {
+    if (label.firstElementChild) return;
+    const tip = element('span', 'lean-stale-hint', reason);
+    tip.setAttribute('role', 'tooltip');
+    tip.popover = 'manual';
+    label.append(tip);
+    tip.showPopover?.();
+    const anchor = label.getBoundingClientRect();
+    const gap = 6;
+    const left = anchor.left + tip.offsetWidth + gap <= window.innerWidth
+      ? anchor.left : anchor.right - tip.offsetWidth;
+    const above = anchor.top - tip.offsetHeight - gap;
+    tip.style.left = Math.max(gap, left) + 'px';
+    tip.style.top = (above >= gap ? above : anchor.bottom + gap) + 'px';
+  };
+  const hide = () => label.firstElementChild?.remove();
+  label.onmouseleave = label.onblur = hide;
+  label.onkeydown = event => {
+    if (event.key === 'Escape') hide();
+  };
+  return true;
+}
+
+export function syncStaleOutput(cell: CodeCell, reason?: string) {
+  if (!reason && !cell.hasClass('lean-stale-output')) return;
+  const wrapper = cell.node.querySelector('.jp-Cell-outputWrapper');
+  if (!wrapper) return;
+  cell.toggleClass('lean-stale-output', !!reason);
+  let label = wrapper.querySelector<HTMLElement>('.lean-stale-label');
+  if (!reason) {
+    label?.remove();
+    return;
+  }
+  if (!label) {
+    label = element('span', 'lean-stale-label');
+    wrapper.append(label);
+  }
+  updateStaleLabel(label, reason);
+}
+
 // A notebook can restore focus on load and after running a cell. Neither is
 // an invitation to elaborate Lean code. Wait for an editor interaction.
 export function watchEditorEntry(
@@ -110,6 +164,8 @@ export class PreviewQueue {
 /** Transient UI. Keep the notebook's saved output at its last explicit run. */
 export class ProofView extends Widget {
   private readonly heading = element('strong', 'lean-title');
+  private readonly status = element('span', 'lean-status', 'Live');
+  private diagnostics: LeanMessage[] = [];
   private readonly body = element('div', 'lean-body');
   private readonly resize = new ResizeObserver(() => this.revealProof());
   private timer?: number;
@@ -121,7 +177,8 @@ export class ProofView extends Widget {
 
   constructor(
     private panel: NotebookPanel, private cell: CodeCell, private queue: PreviewQueue,
-    mode: 'preview' | 'run' = 'run'
+    mode: 'preview' | 'run' = 'run',
+    private readonly checked?: (code: string, dependencies: unknown) => void
   ) {
     super();
     this.executing = mode === 'run';
@@ -130,7 +187,7 @@ export class ProofView extends Widget {
     this.addClass('lean-proof');
     this.heading.setAttribute('aria-live', 'polite');
     const header = element('div', 'lean-header');
-    header.append(this.heading, element('span', 'lean-status', 'Live'));
+    header.append(this.heading, this.status);
     this.node.append(header, this.body);
     const layout = cell.layout as PanelLayout;
     layout.insertWidget(layout.widgets.length - 1, this);
@@ -140,21 +197,16 @@ export class ProofView extends Widget {
       // CodeMirror also publishes the same selection when focus returns.
       if (this.cursorOffset() !== this.cursor) this.refresh();
     }, this);
-    panel.sessionContext.session?.kernel?.anyMessage.connect((_, { msg }) => {
-      if (msg.header.msg_type !== 'execute_reply') return;
-      const removed = msg.metadata.leanInvalidated;
-      if (Array.isArray(removed) && removed.includes(cell.model.id)) {
-        this.cancelCheck();
-        markDiagnostics(cell);
-        this.hide();
-        this.resize.disconnect();
-        this.cell.removeClass('lean-live');
-      }
-    }, this);
+  }
+
+  setStale(reason?: string) {
+    if (!updateStaleLabel(this.status, reason)) return;
+    this.toggleClass('lean-stale', !!reason);
+    markDiagnostics(this.cell, reason ? [] : this.diagnostics);
   }
 
   preview() {
-    if (!this.executing && this.isHidden) this.refresh();
+    if (!this.executing && (this.isHidden || this.hasClass('lean-stale'))) this.refresh();
   }
 
   executionFinished() {
@@ -189,6 +241,7 @@ export class ProofView extends Widget {
 
   private onChange(_: unknown, change: { sourceChange?: unknown }) {
     if (change.sourceChange) {
+      this.diagnostics = [];
       this.diagnosticsAfter = performance.now() + 750;
       this.refresh();
     }
@@ -268,6 +321,7 @@ export class ProofView extends Widget {
       }
       this.cell.addClass('lean-live');
       this.renderProof(result);
+      this.checked?.(code, content.status === 'ok' ? content.metadata?.leanDependencies : undefined);
     } catch (error) {
       if (current()) {
         markDiagnostics(this.cell);
@@ -344,7 +398,8 @@ export class ProofView extends Widget {
   }
 
   private renderDiagnostics(diagnostics: LeanMessage[]) {
-    markDiagnostics(this.cell, diagnostics);
+    this.diagnostics = diagnostics;
+    if (!this.hasClass('lean-stale')) markDiagnostics(this.cell, diagnostics);
     for (const d of diagnostics) {
       const label = ['', 'Error', 'Warning', 'Info', 'Hint'][d.severity];
       const message = element('div', 'lean-diagnostic');

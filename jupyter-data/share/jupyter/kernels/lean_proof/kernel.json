@@ -1,0 +1,5 @@
+{
+  "argv": ["python", "-m", "lean_notebook", "-f", "{connection_file}"],
+  "display_name": "Lean 4 (proof cells)",
+  "language": "lean"
+}

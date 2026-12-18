@@ -11,10 +11,11 @@ import { isProof, registerCellTypes } from './celltype.js';
 import { pauseKey, registerChecking } from './checking.js';
 import { configureCompletions, registerCompletionKeys } from './completion.js';
 import { markDiagnostics, markExecution } from './diagnostics.js';
+import { History } from './history.js';
 import { configureHover } from './hover.js';
 import { editorFor, registerInput } from './input.js';
 import { registerLean } from './language.js';
-import { PreviewQueue, ProofView, syncProofOutput, watchEditorEntry } from './proof.js';
+import { PreviewQueue, ProofView, syncProofOutput, syncStaleOutput, watchEditorEntry } from './proof.js';
 
 function proofTarget(panel: NotebookPanel) {
   const { activeCell, selectedCells } = panel.content;
@@ -39,6 +40,7 @@ function setup(
   const { content: notebook, sessionContext } = panel;
   const live = new Map<CodeCell, ProofView>();
   const previews = new PreviewQueue(panel);
+  const history = new History();
   const enabled = () => sessionContext.session?.kernel?.name === 'lean_proof';
   // A notebook in a split workspace may be much shorter than the window.
   const viewport = new ResizeObserver(([entry]) => {
@@ -53,6 +55,62 @@ function setup(
   function update() {
     notebook.toggleClass('lean-can-run-proof', !!proofTarget(panel));
   }
+
+  function sources() {
+    const book = new Map<string, string>();
+    for (const cell of notebook.widgets) {
+      if (cell instanceof CodeCell) book.set(cell.model.id, cell.model.sharedModel.getSource());
+    }
+    return book;
+  }
+
+  // Notebook moves can replace widgets. Keep check history by stable cell
+  // ID, then paint once the notebook has finished updating its widget list.
+  let scheduled = false;
+  function refreshResults() {
+    if (scheduled || !enabled()) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (panel.isDisposed || !enabled()) return;
+      const book = sources();
+      for (const cell of notebook.widgets) {
+        if (!(cell instanceof CodeCell)) continue;
+        const id = cell.model.id;
+        if (cell.model.outputs.length) history.restored(id, book);
+        syncStaleOutput(cell, cell.model.outputs.length ? history.reason(id, book) : undefined);
+        live.get(cell)?.setStale(history.reason(id, book, true));
+      }
+    });
+  }
+
+  // Capture what Jupyter actually submitted, including when the editor
+  // changes before the reply arrives. A failed run never replaces published code.
+  const requests = new Map<string, { id: string; code: string; book: Map<string, string> }>();
+  const observed = new WeakSet();
+  function observeKernel() {
+    const kernel = sessionContext.session?.kernel;
+    if (kernel?.name !== 'lean_proof' || observed.has(kernel)) return;
+    observed.add(kernel);
+    kernel.anyMessage.connect((_, { msg, direction }) => {
+      if (kernel !== sessionContext.session?.kernel) return;
+      if (direction === 'send' && msg.header.msg_type === 'execute_request' && 'code' in msg.content) {
+        const id = msg.metadata.cellId;
+        if (typeof id === 'string' && typeof msg.content.code === 'string') {
+          requests.set(msg.header.msg_id, { id, code: msg.content.code, book: sources() });
+        }
+      }
+      if (direction !== 'recv' || msg.header.msg_type !== 'execute_reply' || !('msg_id' in msg.parent_header)) return;
+      const request = requests.get(msg.parent_header.msg_id);
+      if (!request) return;
+      requests.delete(msg.parent_header.msg_id);
+      if (!('status' in msg.content) || (msg.content.status !== 'ok' && msg.content.status !== 'error')) return;
+      history.executed(request.id, request.code, request.book, msg.metadata.leanDependencies,
+        msg.content.status === 'ok' && !msg.metadata.leanProofState, msg.metadata.leanInvalidated);
+      refreshResults();
+    }, panel);
+  }
+  observeKernel();
 
   function configureEditor(cell: CodeCell) {
     const view = editorFor(cell);
@@ -71,17 +129,25 @@ function setup(
       const sync = () => {
         cell.toggleClass('lean-marked', enabled() && isProof(cell));
         syncProofOutput(cell);
+        if (!enabled()) syncStaleOutput(cell);
         if (!enabled() || !isProof(cell)) {
           live.get(cell)?.dispose();
         }
       };
       if (!watched.has(cell)) {
         watched.add(cell);
-        cell.model.outputs.changed.connect(() => syncProofOutput(cell), cell);
+        cell.model.outputs.changed.connect(() => {
+          syncProofOutput(cell);
+          refreshResults();
+        }, cell);
+        cell.model.sharedModel.changed.connect((_, change) => {
+          if (change.sourceChange) refreshResults();
+        }, cell);
         // Off-screen cells may not have an editor until they first render.
         void cell.ready.then(() => {
           if (cell.isDisposed || panel.isDisposed) return;
           configureEditor(cell);
+          refreshResults();
         });
         cell.model.metadataChanged.connect((_, change) => {
           if (change.key === 'leanProof') {
@@ -98,9 +164,11 @@ function setup(
       sync();
     }
     update();
+    refreshResults();
   }
   const reset = () => {
     previews.reset();
+    requests.clear();
     live.forEach(view => view.dispose());
     for (const cell of notebook.widgets) {
       if (cell instanceof CodeCell) {
@@ -110,9 +178,14 @@ function setup(
     }
     syncCells();
   };
-  sessionContext.kernelChanged.connect(reset, panel);
+  sessionContext.kernelChanged.connect((_, { oldValue }) => {
+    if (oldValue) history.restart();
+    observeKernel();
+    reset();
+  }, panel);
   sessionContext.statusChanged.connect((_, status) => {
     if (['restarting', 'autorestarting', 'dead'].includes(status)) {
+      history.restart();
       reset();
     }
   }, panel);
@@ -133,9 +206,15 @@ function setup(
   syncCells();
 
   function createView(cell: CodeCell, mode: 'preview' | 'run') {
-    const view = new ProofView(panel, cell, previews, mode);
+    const view = new ProofView(panel, cell, previews, mode, (code, dependencies) => {
+      history.previewed(cell.model.id, code, dependencies, sources());
+      refreshResults();
+    });
     live.set(cell, view);
-    view.disposed.connect(() => live.delete(cell));
+    view.disposed.connect(() => {
+      history.closePreview(cell.model.id);
+      live.delete(cell);
+    });
     return view;
   }
   watchEditorEntry(panel, commands, () => {

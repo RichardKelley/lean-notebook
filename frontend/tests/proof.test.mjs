@@ -438,7 +438,7 @@ test('a late preview cannot replace a rerun’s error output', async t => {
   assert.equal(kernel.requestInspect.mock.callCount(), 1);
 });
 
-test('a context change closes an affected preview without running the proof', async t => {
+test('a stale preview stays visible and can be restored without running the proof', async t => {
   const { editor, view, kernel, move, outputVisible } = fixture(t);
   const message = 'Type mismatch\n  expected True';
   kernel.requestInspect.mock.mockImplementation(async () => reply(null, [{
@@ -450,14 +450,26 @@ test('a context change closes an affected preview without running the proof', as
   assert.ok(!outputVisible());
   assert.equal(diagnosticCount(editor.state), 1);
   assert.equal(view.node.querySelector('.lean-diagnostic pre').textContent, message);
-  const invalidate = id => kernel.anyMessage.emit({
-    msg: { header: { msg_type: 'execute_reply' }, metadata: { leanInvalidated: [id] } }
-  });
-  invalidate('another-cell');
-  assert.ok(!outputVisible());
-  invalidate('proof');
-  assert.ok(view.isHidden && outputVisible());
+  const status = view.node.querySelector('.lean-status');
+  view.setStale('An input changed.');
+  assert.ok(!view.isHidden && !outputVisible());
+  assert.equal(status.textContent, 'Stale');
+  assert.equal(status.getAttribute('aria-description'), 'An input changed.');
+  status.focus();
+  assert.equal(status.querySelector('[role="tooltip"]').textContent, 'An input changed.');
+  status.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+  assert.equal(status.querySelector('[role="tooltip"]'), null);
+  assert.equal(view.node.querySelector('.lean-diagnostic pre').textContent, message);
   assert.equal(diagnosticCount(editor.state), 0);
+  view.setStale();
+  assert.equal(status.textContent, 'Live');
+  assert.equal(status.hasAttribute('aria-description'), false);
+  assert.equal(status.hasAttribute('tabindex'), false);
+  assert.equal(diagnosticCount(editor.state), 1);
   await wait(200);
   assert.equal(kernel.requestInspect.mock.callCount(), 1);
+  view.setStale('An input changed.');
+  view.preview();
+  await wait(200);
+  assert.equal(kernel.requestInspect.mock.callCount(), 2);
 });

@@ -19,7 +19,7 @@ _COMMENT = re.compile(r"/-|-/")
 @dataclass
 class Evaluations:
     commands: list[tuple[int, str]] = field(default_factory=list)
-    comments: list[tuple[int, int]] = field(default_factory=list)
+    ignored: list[tuple[int, int]] = field(default_factory=list)
 
 
 def evaluations(code: str) -> Evaluations:
@@ -35,16 +35,29 @@ def evaluations(code: str) -> Evaluations:
                     return result
                 depth += 1 if delimiter[0] == "/-" else -1
                 pos = delimiter.end()
-            result.comments.append((match.start(), pos))
         elif match["raw"] is not None:
             end = '"' + match["raw"]
             stop = code.find(end, pos)
             if stop == -1:
                 return result
             pos = stop + len(end)
-        elif match["command"]:
+        if match["command"]:
             result.commands.append((match.start(), match[0]))
+        else:
+            result.ignored.append((match.start(), pos))
     return result
+
+
+def command_text(code: str) -> str:
+    """Only expose actual commands to the import and implicit context checks."""
+    parts = []
+    pos = 0
+    for start, end in evaluations(code).ignored:
+        parts.append(code[pos:start])
+        parts.append(" " if code.startswith(("--", "/-"), start) else "_")
+        pos = end
+    parts.append(code[pos:])
+    return "".join(parts).strip()
 
 
 def without_evaluations(code: str, effects: Evaluations, ranges: list[dict],
@@ -57,7 +70,8 @@ def without_evaluations(code: str, effects: Evaluations, ranges: list[dict],
     starts = [0, *(m.end() for m in re.finditer("\n", code)), len(code) + 1]
     regions = {r["startLine"] - offset: r["endLine"] - offset for r in ranges
                if r.get("kind") == "region" and r["startLine"] >= offset}
-    boundaries = [start for start, end in effects.comments if "\n" in code[start:end]]
+    boundaries = [start for start, end in effects.ignored
+                  if code.startswith("/-", start) and "\n" in code[start:end]]
     for symbol in symbols:
         p = symbol["range"]["start"]
         line = p["line"] - offset

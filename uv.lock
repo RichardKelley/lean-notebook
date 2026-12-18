@@ -888,7 +888,7 @@ wheels = [
 ]
 
 [[package]]
-name = "lean-proof-notebook"
+name = "lean-notebook"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

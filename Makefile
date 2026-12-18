@@ -1,10 +1,9 @@
-.PHONY: setup kernel extension build lab test test-frontend test-e2e
+.PHONY: setup kernel extension build dist lab test test-frontend test-e2e
 
 setup: kernel extension
 
 kernel:
 	uv sync --locked
-	.venv/bin/python -m lean_notebook.install
 
 extension: kernel
 	npm ci --prefix frontend --no-audit --no-fund
@@ -12,8 +11,11 @@ extension: kernel
 
 build:
 	uv run --locked npm --prefix frontend run build
-	mkdir -p .venv/share/jupyter/labextensions
-	ln -sfn "$(CURDIR)/frontend/labextension" .venv/share/jupyter/labextensions/lean-proof-cells
+	cp frontend/install.json jupyter-data/share/jupyter/labextensions/lean-proof-cells/
+	uv sync --locked --reinstall-package lean-notebook
+
+dist: build
+	uv build --no-sources
 
 lab:
 	JUPYTERLAB_WORKSPACES_DIR="$(CURDIR)/.jupyter/workspaces" uv run --locked jupyter lab Lean.ipynb

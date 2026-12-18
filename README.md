@@ -1,11 +1,32 @@
 # Lean 4 in JupyterLab
 
-Open [Lean.ipynb](Lean.ipynb) for a short exercise with definitions, evaluation and proofs.
+Open [Lean.ipynb](https://github.com/RichardKelley/lean-notebook/blob/main/Lean.ipynb)
+for a short exercise with definitions, evaluation and proofs.
 The **Lean 4 (proof cells)** kernel checks Lean code. A separate JupyterLab extension adds
 Unicode input, Lean completions, syntax highlighting, indentation and an inline view of
 the goals at the cursor.
 
-## Start
+## Install
+
+Install [Lean 4 with Elan](https://github.com/leanprover/elan) separately.
+Run `lean --version` in your notebook directory to confirm Lean is on your PATH.
+The demo uses Lean 4.36.0. In a Python 3.11 or newer environment, run
+
+```sh
+python -m pip install lean-notebook
+jupyter lab
+```
+
+Choose **Lean 4 (proof cells)** in the launcher. The package installs the kernel
+and the prebuilt extension together. You can use them without Node.js, npm or a
+separate registration step. If JupyterLab was already running, restart the server
+and refresh your browser.
+
+To update, run `python -m pip install --upgrade lean-notebook`. To remove the
+kernel and extension, run `python -m pip uninstall lean-notebook` in the same
+environment. Lean and JupyterLab remain installed.
+
+## Run from a source checkout
 
 Use a terminal in this directory with [Elan](https://github.com/leanprover/elan),
 [uv](https://docs.astral.sh/uv/), Node.js with npm, and Make on your path.
@@ -18,7 +39,7 @@ make lab
 ```
 
 Elan can fetch the pinned toolchain on the first invocation. Setup installs the kernel and
-links the built extension inside the project's `.venv`. It leaves other Jupyter kernels alone.
+the built extension inside the project's `.venv`. It leaves other Jupyter kernels alone.
 After setup, use `make lab` to reopen the notebook. Stop the server with Ctrl+C in its terminal.
 
 For a kernel-only setup, use `make kernel` followed by `make lab`. The sample still runs as
@@ -184,7 +205,7 @@ from top to bottom in a fresh kernel.
 Lean checks a rerun without the cell's old version, so a theorem cannot prove itself.
 The kernel sets aside cells that reference the old declarations or fail to check
 without them. If you successfully change the original cell, those cells lose their
-declarations and their live previews close. Rerun them to restore their declarations.
+declarations. Rerun them to restore their declarations.
 Independent helpers remain available. An unchanged rerun preserves the other cells.
 
 Put imports in a separate first cell. Lean needs them at the start of its file, so
@@ -195,6 +216,33 @@ declaration there, rerun the matching `end` and subsequent cells.
 The example uses only the bundled Lean libraries. This project does not install
 Mathlib. Lean accepts `sorry` with a warning. Check warnings before treating a proof
 as finished.
+
+### Stale results
+
+An amber **Stale** label marks an output or live goal that may no longer match
+the notebook. Hover over the label or focus it with the keyboard to see why.
+Editing, inserting, moving or deleting cells can trigger the warning. The
+previous result stays visible and the warning itself never runs code.
+
+For example, run `def seed := 1`, `def doubled := seed + seed`, `#eval doubled`
+and `#eval 6 * 7` in separate cells. Edit `seed`. The **Stale** label appears
+beside `2`, while the independent `42` stays current. Hover over **Stale** to see
+which cells to run. Rerun `seed`, then `doubled`, then press **Ctrl+Enter** in
+the `#eval doubled` cell to update its output. Undoing an unexecuted edit clears
+the label if the kernel still has the original declarations. A failed edit
+leaves the last successful version available to other cells.
+
+After a successful change, rerun the affected cells in dependency order. Click
+into a proof to refresh just its live goals. Run the cell to update its saved
+output. Lean tracks references across cells, including dependencies of helpers.
+Commands such as imports and attributes can affect a check implicitly, so they
+may trigger a warning even without a direct reference.
+
+Lean's reference information lasts for the current session. When you reopen a
+notebook, JupyterLab estimates dependencies by following names through earlier
+cells in the saved source. An edit to `twice` in the demo can mark `twice_succ`
+stale while `swapAnd` stays current. Ambiguous names and commands with unknown
+effects can still trigger extra warnings until Lean checks the result again.
 
 ### Run All with unfinished exercises
 
@@ -283,14 +331,43 @@ on a loopback port with a temporary notebook directory, settings and runtime fil
 The suite uses a copy of `Lean.ipynb` and short exercise notebooks. You can leave
 your own JupyterLab session open.
 
-The [Playwright tests](frontend/e2e/notebook.spec.mjs) check editor focus, keyboard
-and toolbar execution, live goals, errors and corrections, theorem availability,
-clearing output, switching cell types, kernel restarts and Run All. They also observe
-kernel requests to detect unexpected checks and executions.
+The [Playwright tests](https://github.com/RichardKelley/lean-notebook/blob/main/frontend/e2e/notebook.spec.mjs)
+check editor focus, keyboard and toolbar execution, live goals, errors and corrections, theorem availability,
+clearing output, switching cell types, kernel restarts and Run All. They check stale
+results across edits, moves, insertion, deletion and undo, and observe kernel
+requests to detect unexpected checks and executions.
 
 To repeat a single scenario after a build, run
 `npm --prefix frontend run test:e2e -- --grep "Run All" --repeat-each=3`.
 On failure, look in `frontend/test-results/` for the screenshot, server log and
 `trace.zip`. Open a trace with `frontend/node_modules/.bin/playwright show-trace PATH_TO_TRACE_ZIP`.
-The [GitHub Actions workflow](.github/workflows/jupyterlab.yml) runs the suite on pull
-requests and pushes to `main`, and saves failures as the `jupyterlab-failures` artifact.
+The [GitHub Actions workflow](https://github.com/RichardKelley/lean-notebook/blob/main/.github/workflows/jupyterlab.yml)
+runs the suite on pull requests and pushes to `main`, and saves failures as the
+`jupyterlab-failures` artifact.
+
+### Release to PyPI
+
+Run `make setup` once, then `make dist` to rebuild the extension and create the
+wheel and source archive in `dist/`. Both include the compiled frontend. A plain
+`uv build` on a fresh checkout skips the frontend build.
+
+In PyPI's [Trusted Publishing settings](https://pypi.org/manage/account/publishing/),
+use project `lean-notebook`, owner `RichardKelley`, repository `lean-notebook`,
+workflow filename `publish.yml` and environment `pypi`. Configure the matching
+`pypi` environment in the repository's GitHub settings.
+
+Run **Actions → Publish to PyPI → Run workflow** to test the build, install the
+wheel into a clean environment and exercise it in JupyterLab. This manual run
+keeps the distributions as GitHub artifacts and skips publication.
+
+To publish, match the versions in `pyproject.toml`, `frontend/package.json` and
+their lockfiles, then publish a stable GitHub release tagged `v<version>`
+(for example, `v0.1.0`). The workflow checks the tag, rebuilds and tests the
+artifacts, then uploads them using Trusted Publishing.
+
+## License
+
+`lean-notebook`, including its Jupyter kernel and JupyterLab extension, is released under the
+[BSD 3-Clause License](https://github.com/RichardKelley/lean-notebook/blob/main/LICENSE).
+Bundled third-party code retains its own licenses. The extension includes those
+notices in `static/third-party-licenses.json`.

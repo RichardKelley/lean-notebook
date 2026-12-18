@@ -25,6 +25,8 @@ test('opening Lean.ipynb is idle and Code cells retain normal execution', async 
   const definition = lab.cell(0);
   const evaluation = lab.cell(1);
   await expect(editor(definition)).toContainText('def twice');
+  const definitionSource = await editor(definition).textContent();
+  expect(definitionSource.trimEnd()).toBe('def twice (n : Nat) : Nat := n + n');
   await expect(editor(evaluation)).toContainText('#eval twice 21');
   await expect(lab.cell(3)).toHaveClass(/lean-marked/);
   await expect(lab.cells.locator('.lean-proof')).toHaveCount(0);
@@ -42,7 +44,7 @@ test('opening Lean.ipynb is idle and Code cells retain normal execution', async 
   await expect(output(evaluation)).toHaveText('42');
   await expect(evaluation).toHaveClass(/jp-mod-active/);
   await expect(cellType(page)).toHaveValue('code');
-  expect(lab.traffic.executions).toEqual(['def twice (n : Nat) : Nat := n + n', '#eval twice 21']);
+  expect(lab.traffic.executions).toEqual([definitionSource, '#eval twice 21']);
   expect(lab.traffic.previews).toHaveLength(0);
 });
 
@@ -155,4 +157,147 @@ test('Run All continues past an exercise and its dependency, then stops on a rea
   await expect(output(lab.cell(2))).toHaveText('42');
   await expect(prompt(lab.cell(4))).toHaveText(/\[\s*\]/);
   await expect(output(lab.cell(4))).toHaveCount(0);
+});
+
+test('reopened results distinguish independent proofs from transitive uses', async ({ page, lab }) => {
+  await lab.open([
+    ['def seed := 1'], ['def doubled := seed + seed'], ['#eval doubled'],
+    ['theorem independent : True := by\n  trivial', true], ['#check independent']
+  ]);
+  await lab.menu('Run', /^Run All Cells$/);
+  await expect(output(lab.cell(4))).toContainText('independent');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(page.locator('.lm-TabBar-tab.jp-mod-dirty')).toHaveCount(0);
+  await page.reload();
+  await expect(output(lab.cell(2))).toHaveText('2');
+  await expect(output(lab.cell(3))).toHaveText('No goals');
+  await editEnd(page, lab.cell(0));
+  await page.keyboard.insertText(' -- edit');
+  await expect(lab.cell(2).locator('.lean-stale-label')).toBeVisible();
+  await expect(lab.cells.locator('.lean-stale-label')).toHaveCount(1);
+  await page.keyboard.press('Control+Enter');
+  await expect(prompt(lab.cell(0))).toContainText('[6]');
+  await expect(lab.cells.locator('.lean-stale-label')).toHaveCount(1);
+  expect(lab.traffic.executions).toHaveLength(6);
+});
+
+test('stale outputs and live goals follow dependencies across edits and reruns', async ({ page, lab }) => {
+  const first = 'def seed := 1';
+  await lab.open([
+    [first], ['def doubled := seed + seed'], ['#eval doubled'], ['#eval 6 * 7'],
+    ['example : doubled = doubled := by', true]
+  ]);
+  const input = lab.cell(0);
+  const query = lab.cell(2);
+  const proof = lab.cell(4);
+  const label = query.locator('.lean-stale-label');
+  const status = proof.locator('.lean-status');
+  const change = async text => {
+    await editor(input).click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText(text);
+  };
+  const run = async (cell, count) => {
+    await editor(cell).click();
+    await page.keyboard.press('Control+Enter');
+    await expect(prompt(cell)).toContainText('[' + count + ']');
+  };
+  for (let i = 0; i < 4; i++) await run(lab.cell(i), i + 1);
+  await expect(output(query)).toHaveText('2');
+  await editEnd(page, proof);
+  await expect(preview(proof)).toContainText('⊢ doubled = doubled');
+  await change('-- revised value\ndef seed := 2');
+  await expect(label).toBeVisible();
+  await expect(status).toHaveText('Stale');
+  await expect(lab.cell(3).locator('.lean-stale-label')).toHaveCount(0);
+  const tooltip = page.getByRole('tooltip').and(page.locator('.lean-stale-hint'));
+  for (const badge of [label, status]) {
+    await badge.hover();
+    await expect(tooltip).toBeInViewport({ ratio: 1, timeout: 2500 });
+    await expect(tooltip).toContainText('Rerun the “seed” cell, then the “doubled” cell.');
+    await expect(tooltip).toContainText(badge === label
+      ? 'Run this cell with Ctrl+Enter to update the output.'
+      : 'Click inside this proof to refresh the goals.');
+    await editor(input).hover();
+    await expect(tooltip).toHaveCount(0);
+  }
+  await status.hover();
+  await expect(tooltip).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor(input)).toHaveText(first);
+  await expect(label).toHaveCount(0);
+  await expect(status).toHaveText('Live');
+  await expect(tooltip).toHaveCount(0);
+  expect(lab.traffic.executions).toHaveLength(4);
+
+  await change('def seed := missing');
+  await run(input, 5);
+  await expect(output(input)).toContainText('Unknown identifier');
+  await run(query, 6);
+  await expect(output(query)).toHaveText('2');
+  await expect(label).toBeVisible();
+  await change('def seed := 2\n-- another declaration\ndef extra := 3');
+  await run(input, 7);
+  await expect(lab.cell(3).locator('.lean-stale-label')).toHaveCount(0);
+  await label.hover();
+  await expect(tooltip).toContainText('Rerun the “doubled” cell.');
+  await expect(tooltip).not.toContainText('seed');
+  await run(lab.cell(1), 8);
+  await expect(status).toHaveText('Stale');
+  await status.hover();
+  await expect(tooltip).toContainText('Click inside this proof to refresh the goals.');
+  await expect(tooltip).not.toContainText('doubled');
+  await editEnd(page, proof);
+  await expect(status).toHaveText('Live');
+  await expect(label).toBeVisible();
+  await run(query, 9);
+  await expect(output(query)).toHaveText('4');
+  await expect(label).toHaveCount(0);
+  await expect(lab.cell(3).locator('.lean-stale-label')).toHaveCount(0);
+  expect(lab.traffic.executions).toHaveLength(9);
+});
+
+test('stale markers follow notebook moves, insertions, deletion and undo', async ({ page, lab }) => {
+  await lab.open([
+    ['def original := 21'], ['#eval original * 2'], ['#eval 6 * 7'],
+    ['example : original = 21 := by rfl', true]
+  ]);
+  await lab.menu('Run', /^Run All Cells$/);
+  await expect(output(lab.cell(3))).toHaveText('No goals');
+  const query = lab.cells.filter({ hasText: '#eval original' });
+  const label = query.locator('.lean-stale-label');
+  const select = async cell => {
+    await editor(cell).click();
+    await page.keyboard.press('Escape');
+  };
+  await select(query);
+  await query.locator('[title^="Move this cell up"]').click();
+  await expect(label).toBeVisible();
+  await expect(lab.cell(2).locator('.lean-stale-label')).toHaveCount(0);
+  await query.hover();
+  await query.locator('[title^="Move this cell down"]').click();
+  await expect(label).toHaveCount(0);
+
+  await select(lab.cell(0));
+  await page.keyboard.press('b');
+  await expect(lab.cells).toHaveCount(5);
+  await expect(label).toHaveCount(0);
+  await editor(lab.cell(1)).click();
+  await page.keyboard.insertText('open Nat');
+  await expect(label).toBeVisible();
+  await lab.menu('Edit', /^Delete Cell(s)?$/);
+  await expect(lab.cells).toHaveCount(4);
+  await expect(label).toHaveCount(0);
+
+  await select(lab.cell(0));
+  await lab.menu('Edit', /^Delete Cell(s)?$/);
+  await expect(lab.cells).toHaveCount(3);
+  await expect(label).toBeVisible();
+  await expect(lab.cell(1).locator('.lean-stale-label')).toHaveCount(0);
+  await expect(lab.cell(2).locator('.lean-stale-label')).toBeVisible();
+  await lab.menu('Edit', /^Undo Cell Operation$/);
+  await expect(lab.cells).toHaveCount(4);
+  await expect(label).toHaveCount(0);
+  await expect(lab.cell(3).locator('.lean-stale-label')).toHaveCount(0);
+  expect(lab.traffic.executions).toHaveLength(4);
 });

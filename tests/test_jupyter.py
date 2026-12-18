@@ -131,6 +131,22 @@ def kernel_request(kernel_client):
     return request
 
 
+def test_execution_and_preview_report_transitive_inputs(kernel_request):
+    def run(cell, code):
+        reply = kernel_request("execute", cell=cell, code=code)
+        assert reply["content"]["status"] == "ok"
+        return reply["metadata"]["leanDependencies"]
+
+    assert run("base", "def seed := 3") == []
+    assert run("helper", "def doubled := seed + seed") == ["base"]
+    assert run("other", "def independent := 7") == []
+    assert run("query", "#eval doubled") == ["base", "helper"]
+    assert run("separate", "#eval independent") == ["other"]
+    code = "example : doubled = 6 := by"
+    reply = kernel_request("inspect", lean_cell_id="proof", code=code, cursor_pos=len(code))
+    assert reply["content"]["metadata"]["leanDependencies"] == ["base", "helper"]
+
+
 def test_completions_use_the_cell_context_without_executing_drafts(kernel_request):
     def complete(code, cell="proof", cursor=None, **extra):
         reply = kernel_request(

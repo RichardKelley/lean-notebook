@@ -59,11 +59,8 @@ const leanIndent = indentService.of((context, pos) => {
   return indent + (opensBlock(code) ? unit : 0);
 });
 
-export function registerLean(registry: IEditorLanguageRegistry) {
-  if (registry.findByName('lean')) {
-    return;
-  }
-  const language = StreamLanguage.define({
+function createLanguage() {
+  return StreamLanguage.define({
     name: 'lean',
     startState: () => ({ depth: 0, stringEnd: '', raw: false }),
     token(stream, state) {
@@ -101,6 +98,7 @@ export function registerLean(registry: IEditorLanguageRegistry) {
       }
       if (stream.match(/^--.*/)) return 'comment';
       if (stream.eatSpace()) return null;
+      if (stream.match(/^«[^»]*(?:»|$)/)) return 'variableName';
       if (stream.match(/^'(?:[^'\\]|\\.)'/u)) return 'string';
       if (stream.match(/^#\w+/)) return 'meta';
       if (stream.match(/^\d+/)) return 'number';
@@ -115,6 +113,28 @@ export function registerLean(registry: IEditorLanguageRegistry) {
     },
     languageData: { commentTokens: { line: '--', block: { open: '/-', close: '-/' } } }
   });
+}
+
+const language = createLanguage();
+
+// Reuse the editor's handling of nested comments and multiline strings
+// when looking for declarations in drafts that Lean hasn't checked yet.
+export function leanCode(source: string) {
+  if (!/--|\/-|"/.test(source)) return source;
+  let code = '';
+  let start = 0;
+  language.parser.parse(source).iterate({
+    enter(node) {
+      if (node.name !== 'comment' && node.name !== 'string') return;
+      code += source.slice(start, node.from) + (node.name === 'string' ? '""' : ' ');
+      start = node.to;
+    }
+  });
+  return code + source.slice(start);
+}
+
+export function registerLean(registry: IEditorLanguageRegistry) {
+  if (registry.findByName('lean')) return;
   registry.addLanguage({
     name: 'lean', displayName: 'Lean 4', mime: 'text/x-lean',
     extensions: ['lean'],

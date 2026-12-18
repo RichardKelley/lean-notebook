@@ -1,0 +1,72 @@
+name: Publish to PyPI
+
+on:
+  # A manual run checks the artifacts without uploading them to PyPI.
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: astral-sh/setup-uv@v7
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: 'false'
+          use-github-cache: 'false'
+          use-mathlib-cache: 'false'
+      - name: Check release tag against the Python package version
+        if: github.event_name == 'release'
+        run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+      - run: npm ci --prefix frontend --no-audit --no-fund
+      - run: make test-frontend
+      - run: make dist
+      - run: make test
+      - run: uvx twine check --strict dist/*
+      - name: Install the wheel in a clean environment
+        run: |
+          uv venv --seed "$RUNNER_TEMP/wheel"
+          "$RUNNER_TEMP/wheel/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/wheel/bin/python" -m pip check
+          "$RUNNER_TEMP/wheel/bin/python" tests/check_wheel.py dist/*.whl
+      - run: frontend/node_modules/.bin/playwright install --with-deps --only-shell chromium
+      - name: Exercise the installed kernel and prebuilt extension
+        env:
+          LEAN_NOTEBOOK_TEST_PREFIX: ${{ runner.temp }}/wheel
+        run: npm --prefix frontend run test:e2e
+      - uses: actions/upload-artifact@v6
+        with:
+          name: distributions
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/lean-notebook/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

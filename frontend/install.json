@@ -1,0 +1,5 @@
+{
+  "packageManager": "python",
+  "packageName": "lean-notebook",
+  "uninstallInstructions": "Run python -m pip uninstall lean-notebook in the JupyterLab environment."
+}

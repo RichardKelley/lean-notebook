@@ -9,6 +9,8 @@ import { deserialize } from '@jupyterlab/services/lib/kernel/serialize.js';
 import { expect, test as base } from '@playwright/test';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
+// Release tests run the installed wheel in a separate, non-editable environment.
+const prefix = process.env.LEAN_NOTEBOOK_TEST_PREFIX || join(repo, '.venv');
 
 function decode(payload) {
   return typeof payload === 'string'
@@ -45,7 +47,7 @@ export const test = base.extend({
     await copyFile(join(repo, 'lean-toolchain'), join(root, 'lean-toolchain'));
     await copyFile(join(repo, 'Lean.ipynb'), join(root, 'Lean.ipynb'));
 
-    const server = spawn(join(repo, '.venv/bin/python'), [
+    const server = spawn(join(prefix, 'bin/python'), [
       '-m', 'jupyterlab', '--no-browser', '--ip=127.0.0.1', '--port=0',
       '--ServerApp.root_dir=' + root, '--LabApp.extension_manager=readonly'
     ], {
@@ -53,7 +55,7 @@ export const test = base.extend({
       env: {
         ...process.env,
         JUPYTER_TOKEN: randomBytes(32).toString('hex'),
-        JUPYTER_PATH: join(repo, '.venv/share/jupyter'),
+        JUPYTER_PATH: join(prefix, 'share/jupyter'),
         JUPYTER_RUNTIME_DIR: runtime,
         JUPYTER_CONFIG_DIR: join(temp, 'config'),
         JUPYTER_DATA_DIR: join(temp, 'data'),

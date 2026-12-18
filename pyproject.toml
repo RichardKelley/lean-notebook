@@ -1,12 +1,26 @@
 [project]
-name = "lean-proof-notebook"
+name = "lean-notebook"
 version = "0.1.0"
 description = "A Lean 4 kernel and live proof cells for JupyterLab"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+classifiers = [
+    "Framework :: Jupyter",
+    "Framework :: Jupyter :: JupyterLab",
+    "Framework :: Jupyter :: JupyterLab :: 4",
+    "Framework :: Jupyter :: JupyterLab :: Extensions",
+    "Framework :: Jupyter :: JupyterLab :: Extensions :: Prebuilt",
+]
 dependencies = [
     "ipykernel>=7,<8",
     "jupyterlab>=4.5,<5",
 ]
+
+[project.urls]
+Repository = "https://github.com/RichardKelley/lean-notebook"
+Issues = "https://github.com/RichardKelley/lean-notebook/issues"
 
 [build-system]
 requires = ["uv_build>=0.9,<0.13"]
@@ -14,6 +28,16 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "lean_notebook"
+data = { data = "jupyter-data" }
+source-include = [
+    "frontend/src/**",
+    "frontend/schema/**",
+    "frontend/package*.json",
+    "frontend/tsconfig.json",
+    "frontend/style.css",
+    "frontend/install.json",
+    "lean-toolchain",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "nbclient>=0.10", "jupyter-builder>=1.3,<2"]

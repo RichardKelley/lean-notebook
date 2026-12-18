@@ -2,6 +2,7 @@
   "name": "lean-proof-cells",
   "version": "0.1.0",
   "description": "Live Lean 4 proof cells in JupyterLab",
+  "license": "BSD-3-Clause",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
@@ -53,6 +54,6 @@
   "jupyterlab": {
     "extension": true,
     "schemaDir": "schema",
-    "outputDir": "labextension"
+    "outputDir": "../jupyter-data/share/jupyter/labextensions/lean-proof-cells"
   }
 }
