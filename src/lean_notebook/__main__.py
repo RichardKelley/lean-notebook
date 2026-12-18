@@ -94,6 +94,8 @@ class LeanKernel(Kernel):
         diagnostics = reply_content.pop("_lean_diagnostics", None)
         if diagnostics:
             metadata["leanDiagnostics"] = diagnostics
+        if state := reply_content.pop("_lean_proof_state", None):
+            metadata["leanProofState"] = state
         # A changed declaration can invalidate dependent cells. Notify their
         # live panels without evaluating any more Lean code.
         before = metadata.pop("_lean_before", ())
@@ -105,27 +107,38 @@ class LeanKernel(Kernel):
     async def do_execute(self, code, silent, store_history=True, user_expressions=None,
                          allow_stdin=False, *, cell_meta=None, cell_id=None):
         metadata = cell_meta or {}
-        # JupyterLab's deletedCells describes editor changes. Only executing
-        # code or restarting the kernel changes the Lean environment.
+        # Deletion retires hints about missing names, never committed state.
+        self.lean.forget_pending(metadata.get("deletedCells", []))
         diagnostics = []
+        pending = None
         try:
-            cursor = len(code) if metadata.get("leanProof") else None
-            result = self.lean.check(code, cell_id, cursor=cursor)
+            proof = metadata.get("leanProof") is True
+            result = self.lean.check(code, cell_id, proof=proof, cursor=len(code) if proof else None)
             text = result.text()
             failed = result.failed
-            diagnostics = [m for m in result.messages if m["severity"] in (1, 2)]
+            pending = result.pending
+            diagnostics = [m for m in result.messages
+                           if m["severity"] == 2 or (m["severity"] == 1 and not pending)]
         except (ServerError, OSError, KeyboardInterrupt) as exc:
             text = str(exc) or "Lean interrupted"
             failed = True
 
         reply = {"execution_count": self.execution_count, "_lean_diagnostics": diagnostics}
-        if failed:
+        if pending:
+            # Jupyter aborts queued cells on an error reply. Publish the
+            # unfinished state as a saved output and leave the queue intact.
+            reply["_lean_proof_state"] = pending
+            if not silent:
+                self.send_response(self.iopub_socket, "display_data", {
+                    "data": {"text/plain": text}, "metadata": {"leanProofState": pending},
+                })
+        elif failed:
             error = {"ename": "LeanError", "evalue": text, "traceback": [text]}
             if not silent:
                 self.send_response(self.iopub_socket, "error", error)
             return {**reply, "status": "error", **error}
 
-        if text and not silent:
+        elif text and not silent:
             self.send_response(self.iopub_socket, "stream", {"name": "stdout", "text": text + "\n"})
         return {**reply, "status": "ok", "payload": [], "user_expressions": {}}
 
@@ -176,6 +189,8 @@ class LeanKernel(Kernel):
             }
             if result.manual:
                 data["manual"] = result.manual
+            if result.blocked_by:
+                data["blockedBy"] = result.blocked_by
         except Superseded:
             return {"status": "ok", "found": False, "data": {}, "metadata": {}}
         except (ServerError, OSError, KeyboardInterrupt) as exc:

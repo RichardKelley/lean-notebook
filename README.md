@@ -116,7 +116,8 @@ it back without incrementing the execution count or changing what later cells ca
 
 When you finish a branch, the **Live** preview shows any remaining goals. For example,
 after `· exact h.2` in `swapAnd`, the panel shows **1 goal remaining** with target `⊢ P`.
-If you run the cell with that goal still open, Lean reports an error.
+Running the proof with a goal still open saves the remaining goals in the output.
+Click back in the editor to continue working.
 
 Lean underlines errors in red and warnings in gold. Hover over an underline to read the
 message. A small triangle marks a missing expression at the end of a cell. Editing clears
@@ -177,7 +178,7 @@ from top to bottom in a fresh kernel.
 | Action | What Lean sees | What changes |
 | --- | --- | --- |
 | Preview a proof or request completion | The current draft and the definitions available for a rerun | Other cells still see the last successful run. The execution count stays the same. |
-| Run a Code or Proof cell | The submitted code in the current kernel | Success publishes the declarations. An error keeps the previous version. Both runs count. |
+| Run a Code or Proof cell | The submitted code in the current kernel | Each run counts. Only a successful Lean check publishes declarations. An unfinished or failed run keeps the previous version. |
 | Run All Cells | The current kernel, updated as cells run in display order | Each cell that runs has the same effects as an individual run. |
 
 Lean checks a rerun without the cell's old version, so a theorem cannot prove itself.
@@ -194,6 +195,27 @@ declaration there, rerun the matching `end` and subsequent cells.
 The example uses only the bundled Lean libraries. This project does not install
 Mathlib. Lean accepts `sorry` with a warning. Check warnings before treating a proof
 as finished.
+
+### Run All with unfinished exercises
+
+Try **Restart Kernel and Run All Cells** with these four cells in JupyterLab.
+
+| Cell type | Source | Expected output |
+| --- | --- | --- |
+| Proof | `theorem exercise : True := by` | **1 goal remaining** and `⊢ True` |
+| Code | `#check exercise` | **Blocked by unfinished proof** and the name `exercise` |
+| Code | `#eval 6 * 7` | `42` |
+| Code | `#check typo` | A Lean error that stops the run |
+
+Finish the first cell with `trivial`, run it, then rerun the blocked cell.
+It now prints `exercise : True`. If the theorem already had a successful run, other
+cells can still use that version while you work on a new proof.
+
+The same rules apply to individual runs. Only **Proof** cells treat open goals
+as unfinished exercises. A missing name is flagged as blocked only when Lean
+reports it as unknown and a previous unfinished or blocked run withheld that name.
+An invalid tactic or any additional error still stops Run All. The kernel never
+inserts `sorry`. Clients that omit the `leanProof` metadata get ordinary Code behavior.
 
 ### Why execution order matters
 

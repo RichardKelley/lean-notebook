@@ -10,11 +10,12 @@ import { type LeanMessage, markDiagnostics } from './diagnostics.js';
 interface Proof {
   goals: string[] | null;
   messages: LeanMessage[];
+  blockedBy?: string[];
 }
 
 // A finished bullet can have no goals at the cursor while Lean still reports
 // open sibling branches on the entire 'by' block. Prefer the focused goals.
-function liveProof({ goals, messages }: Proof) {
+function liveProof({ goals, messages, blockedBy }: Proof) {
   const diagnostics: LeanMessage[] = [];
   const remaining: string[] = [];
   for (const m of messages) {
@@ -23,7 +24,7 @@ function liveProof({ goals, messages }: Proof) {
       if (!goals?.length) {
         remaining.push(...m.message.replace(/^unsolved goals\n/, '').split('\n\n'));
       }
-    } else {
+    } else if (!blockedBy?.length || m.severity !== 1) {
       diagnostics.push(m);
     }
   }
@@ -37,13 +38,15 @@ function element(tag: string, className: string, text = '') {
   return node;
 }
 
-// Keep the standard stream output (including copy, collapse and export).
-// Only the standalone success message gets the live goal header's styling.
+// Keep Jupyter's native outputs for copy, collapse, save and export.
 export function syncProofOutput(cell: CodeCell) {
   const { outputs } = cell.model;
-  const output = cell.hasClass('lean-marked') && outputs.length === 1 ? outputs.get(0) : undefined;
-  const text = output?.type === 'stream' ? output.data['application/vnd.jupyter.stdout'] : undefined;
-  cell.toggleClass('lean-no-goals', text === 'No goals\n' || text === 'No goals');
+  const output = outputs.length === 1 ? outputs.get(0) : undefined;
+  const state = output?.type === 'display_data' ? output.metadata.leanProofState : undefined;
+  const proof = cell.hasClass('lean-marked');
+  const text = proof && output?.type === 'stream' ? output.data['application/vnd.jupyter.stdout'] : undefined;
+  cell.toggleClass('lean-no-goals', proof && (text === 'No goals\n' || text === 'No goals'));
+  cell.toggleClass('lean-pending', state === 'blocked' || (proof && state === 'open'));
 }
 
 // A notebook can restore focus on load and after running a cell. Neither is
@@ -293,11 +296,16 @@ export class ProofView extends Widget {
     const { goals, remaining, diagnostics } = liveProof(proof);
     const hasError = diagnostics.some(m => m.severity === 1);
     const warning = diagnostics.some(m => m.severity === 2);
-    const open = diagnostics.length < proof.messages.length || warning;
+    const open = proof.blockedBy?.length || diagnostics.length < proof.messages.length || warning;
     this.node.dataset.state = open ? 'open' : 'ok';
-    this.heading.textContent = goals?.length
-      ? `${goals.length} goal${goals.length === 1 ? '' : 's'} ${remaining ? 'remaining' : 'at cursor'}`
-      : hasError || warning ? 'Checking…' : goals ? 'No goals' : 'No tactic at cursor';
+    if (proof.blockedBy?.length) {
+      this.heading.textContent = 'Blocked by unfinished proof';
+      this.body.append(element('pre', 'lean-dependency', 'Needs ' + proof.blockedBy.join(', ')));
+    } else {
+      this.heading.textContent = goals?.length
+        ? `${goals.length} goal${goals.length === 1 ? '' : 's'} ${remaining ? 'remaining' : 'at cursor'}`
+        : hasError || warning ? 'Checking…' : goals ? 'No goals' : 'No tactic at cursor';
+    }
     for (const goal of goals ?? []) {
       const pre = element('pre', 'lean-goal');
       const target = goal.search(/^⊢/m);
@@ -313,7 +321,9 @@ export class ProofView extends Widget {
     if (hasError || warning) {
       this.afterTyping(() => {
         if (hasError) this.node.dataset.state = 'error';
-        if (!goals?.length) this.heading.textContent = hasError ? 'Lean error' : 'Check warnings';
+        if (!goals?.length && !proof.blockedBy?.length) {
+          this.heading.textContent = hasError ? 'Lean error' : 'Check warnings';
+        }
         this.renderDiagnostics(diagnostics);
       });
     } else {

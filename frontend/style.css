@@ -33,11 +33,13 @@
 }
 
 /* Jupyter's output prompt already reserves the space to the left. */
-.jp-CodeCell.lean-no-goals > .jp-Cell-outputWrapper {
+.jp-CodeCell.lean-no-goals > .jp-Cell-outputWrapper,
+.jp-CodeCell.lean-pending > .jp-Cell-outputWrapper {
   margin: 4px 0 2px;
 }
 
 .lean-proof,
+.lean-pending .jp-OutputArea-output,
 .lean-no-goals .jp-OutputArea-output {
   --lean-state: var(--lean-accent);
   border: 1px solid var(--jp-border-color2);
@@ -47,8 +49,18 @@
   font: var(--jp-ui-font-size1) var(--jp-ui-font-family);
 }
 
-.lean-proof[data-state="open"] {
+.lean-proof[data-state="open"],
+.lean-pending .jp-OutputArea-output {
   --lean-state: var(--jp-brand-color1);
+}
+
+.lean-pending .jp-OutputArea-output.jp-RenderedText {
+  padding: 6px 10px;
+}
+
+.lean-pending .jp-RenderedText pre::first-line {
+  color: var(--lean-state);
+  font: bold var(--jp-ui-font-size1)/1.8 var(--jp-ui-font-family);
 }
 
 .lean-proof[data-state="error"] {

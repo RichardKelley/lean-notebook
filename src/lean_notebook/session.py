@@ -27,21 +27,49 @@ def _position(code: str, cursor: int, offset: int) -> dict:
     }
 
 
+def _token(lines: list[str], message: dict) -> str:
+    """Read a single-line diagnostic's span in cell-local UTF-16 coordinates."""
+    if message["line"] != message["endLine"]:
+        return ""
+    row = lines[message["line"] - 1].encode("utf-16-le")
+    start, stop = message["column"] - 1, message["endColumn"] - 1
+    return row[2 * start:2 * stop].decode("utf-16-le")
+
+
 @dataclass
 class Result:
     goals: list[str] | None
     messages: list[dict]
     manual: str | None = None
+    remaining: tuple[str, ...] = ()
+    blocked_by: tuple[str, ...] = ()
 
     @property
     def failed(self):
         return any(m["severity"] == 1 for m in self.messages)
 
+    @property
+    def pending(self):
+        if self.blocked_by:
+            return "blocked"
+        if self.remaining:
+            return "open"
+        return None
+
     def text(self):
         if self.manual:
             return self.manual
         lines = []
+        if self.blocked_by:
+            lines.append("Blocked by unfinished proof")
+            lines.append("Needs " + ", ".join(self.blocked_by))
+        if self.remaining:
+            count = len(self.remaining)
+            lines.append(f"{count} goal{'s' if count != 1 else ''} remaining")
+            lines.append("\n\n".join(self.remaining))
         for m in self.messages:
+            if self.pending and m["severity"] == 1:
+                continue
             kind = {1: "error", 2: "warning"}.get(m["severity"])
             location = f'{m["line"]}:{m["column"]}: {kind}: ' if kind else ""
             lines.append(location + m["message"])
@@ -71,6 +99,27 @@ def _line_owners(cells: dict[str, Cell]) -> list[str]:
             for _ in range(cell.context.count("\n") + 2)]
 
 
+def _declaration_names(source: str, symbols: list[dict], offset: int) -> set[str]:
+    """Names withheld by this run, excluding the already committed prefix."""
+    lines = source.split("\n")
+    namespaces = []
+    names = set()
+    for symbol in symbols:
+        span = symbol["range"]
+        line = span["start"]["line"]
+        name = symbol["name"]
+        if symbol["kind"] == 3 and lines[line].lstrip().startswith("namespace "):
+            namespaces.append((name, line, span["end"]["line"]))
+        if line < offset or symbol["kind"] != 6 or name == "example":
+            continue
+        path = [ns for ns, start, end in namespaces if start <= line <= end]
+        names.add(".".join([*path, name]))
+        # A namespace opened in the committed prefix is still in scope.
+        if all(start < offset for _, start, end in namespaces if start <= line <= end):
+            names.add(name)
+    return names
+
+
 def _scope_limit(keys: list[str], index: int, owners: list[str], symbols: list[dict]) -> int:
     # Lean reports both namespaces and sections as LSP Namespace symbols.
     # Keep a rerun before the matching 'end'. An open scope ends at EOF.
@@ -97,9 +146,43 @@ class Session:
         self.server = LeanServer()
         self.cells: dict[str, Cell] = {}
         self._view: tuple[str | None, dict[str, Cell]] = (None, self.cells)
+        # Unpublished names explain downstream errors. Never put an unfinished
+        # declaration (or a placeholder for one) in the Lean document.
+        self._pending: dict[str, set[str]] = {}
 
     def committed(self, key: str, code: str) -> bool:
         return key in self.cells and self.cells[key].source == code
+
+    def forget_pending(self, keys: list[str]):
+        for key in keys:
+            self._pending.pop(key, None)
+
+    def _classify(self, result: Result, key: str, code: str, proof: bool):
+        # Only relax an execution if every error has a known explanation.
+        # An invalid tactic can produce an unsolved-goals diagnostic too.
+        remaining = []
+        missing = set()
+        lines = code.split("\n")
+        for msg in result.messages:
+            if msg["severity"] != 1:
+                continue
+            if proof and msg["unsolvedGoals"]:
+                remaining.extend(msg["message"].removeprefix("unsolved goals\n").split("\n\n"))
+            elif msg.get("code") == "lean.unknownIdentifier":
+                name = _token(lines, msg)
+                if not any(name in names for cell, names in self._pending.items() if cell != key):
+                    return
+                missing.add(name)
+            else:
+                return
+        result.remaining = tuple(remaining)
+        result.blocked_by = tuple(sorted(missing))
+        if missing:
+            # Lean may print a provisional type such as 'id sorry : ?m.1'
+            # while recovering from '#check id missing'. Keep real IO output.
+            result.messages = [m for m in result.messages if not (
+                m["severity"] == 3 and "sorry" in m["message"] and _token(lines, m) == "#check"
+            )]
 
     def _without(self, key: str, cancel: Event | None) -> dict[str, Cell]:
         # Never put the old theorem in its own proof. Later cells may depend
@@ -218,7 +301,7 @@ class Session:
 
         return start, end, {name: matches[name] for name in sorted(matches, key=rank)[:200]}
 
-    def check(self, code: str, cell_id: str | None, *, preview=False, cursor=None,
+    def check(self, code: str, cell_id: str | None, *, preview=False, proof=False, cursor=None,
               cancel: Event | None = None) -> Result:
         effects = evaluations(code)
         if preview and effects.commands:
@@ -254,12 +337,22 @@ class Session:
                 "line": line, "column": column,
                 "endLine": end_line, "endColumn": end_column,
                 "severity": diagnostic["severity"],
-                # LeanDiagnosticTag.unsolvedGoals is 1. Keep the error severity
-                # for execution, but let live previews display the open goals.
+                # LeanDiagnosticTag.unsolvedGoals is 1. Preserve the severity
+                # so an incomplete cell can never become committed context.
                 "unsolvedGoals": 1 in (diagnostic.get("leanTags") or []),
                 "message": diagnostic["message"].rstrip(),
             })
+            if diagnostic.get("code") == "lean.unknownIdentifier":
+                messages[-1]["code"] = diagnostic["code"]
         result = Result(goals, messages)
+        if result.failed:
+            self._classify(result, key, code, proof or preview)
+        if not preview:
+            self._pending.pop(key, None)
+            if result.pending:
+                names = _declaration_names(prefix + code, self.server.symbols(), offset)
+                if names:
+                    self._pending[key] = names
         if not preview and not result.failed and not self.committed(key, code):
             context = code
             if effects.commands:

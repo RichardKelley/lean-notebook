@@ -206,6 +206,47 @@ test('only a standalone No goals stream in a Proof cell gets the green header', 
   assert.ok(!styled(success));
 });
 
+test('saved open goals and blocked cells keep neutral styling without starting a preview', t => {
+  const { cell, kernel, view, outputVisible } = fixture(t);
+  function render(state) {
+    cell.model.outputs = {
+      length: state ? 1 : 0,
+      get: () => ({ type: 'display_data', metadata: { leanProofState: state } })
+    };
+    syncProofOutput(cell);
+    assert.ok(!cell.hasClass('lean-no-goals'));
+    return cell.hasClass('lean-pending');
+  }
+  assert.ok(render('blocked')); // A dependent Code cell.
+  assert.ok(!render('open'));
+  cell.addClass('lean-marked');
+  assert.ok(render('open'));
+  assert.ok(render('blocked'));
+  assert.ok(!render());
+  assert.ok(view.isHidden && outputVisible());
+  assert.equal(kernel.requestInspect.mock.callCount(), 0);
+});
+
+test('a dependent proof explains the missing name until the exercise is available', async t => {
+  const { kernel, view, editor, move } = fixture(t, 'preview');
+  const result = reply([], [{
+    severity: 1, line: 1, column: 22, endLine: 1, endColumn: 29,
+    message: 'Unknown identifier'
+  }]);
+  result.content.data['application/vnd.lean.proof+json'].blockedBy = ['exercise'];
+  kernel.requestInspect.mock.mockImplementationOnce(async () => result);
+  view.preview();
+  await wait(220);
+  assert.equal(view.node.dataset.state, 'open');
+  assert.equal(view.node.querySelector('.lean-title').textContent, 'Blocked by unfinished proof');
+  assert.equal(view.node.querySelector('.lean-dependency').textContent, 'Needs exercise');
+  assert.equal(diagnosticCount(editor.state), 0);
+  move(1);
+  await wait(220);
+  assert.equal(view.node.querySelector('.lean-title').textContent, 'No goals');
+  assert.equal(view.node.querySelector('.lean-dependency'), null);
+});
+
 test('execution keeps native output until the cursor moves, including after focus returns', async t => {
   const { view, kernel, move, outputVisible } = fixture(t);
   view.executionFinished();

@@ -182,22 +182,25 @@ def test_completion_ranges_after_unicode_and_automatic_code_cell_requests(kernel
     assert not marker.exists()
 
 
-def test_proof_runs_produce_standard_notebook_outputs(kernel_client, kernel_request):
-    def execute(code):
-        reply = kernel_request("execute", code=code)
-        while True:
-            msg = kernel_client.get_iopub_msg(timeout=10)
-            if msg["parent_header"].get("msg_id") != reply["parent_header"]["msg_id"]:
-                continue
-            if msg["msg_type"] in ("error", "stream"):
-                return nbformat.v4.output_from_msg(msg)
-            assert msg["content"].get("execution_state") != "idle", "Missing proof output"
+def execution_output(client, reply):
+    while True:
+        msg = client.get_iopub_msg(timeout=10)
+        if msg["parent_header"].get("msg_id") != reply["parent_header"]["msg_id"]:
+            continue
+        if msg["msg_type"] in ("error", "stream", "display_data"):
+            return nbformat.v4.output_from_msg(msg)
+        assert msg["content"].get("execution_state") != "idle", "Missing execution output"
 
+
+def test_proof_runs_produce_standard_notebook_outputs(kernel_client, kernel_request):
     proof = "example : True := by"
-    error = execute(proof)
+    opened = execution_output(kernel_client, kernel_request("execute", code=proof))
+    assert opened.output_type == "display_data" and opened.metadata.leanProofState == "open"
+    assert opened.data["text/plain"] == "1 goal remaining\n⊢ True"
+    error = execution_output(kernel_client, kernel_request("execute", cell="code", code=proof))
     assert error.output_type == "error" and error.ename == "LeanError"
     assert "⊢ True" in error.evalue
-    result = execute(proof + "\n  trivial")
+    result = execution_output(kernel_client, kernel_request("execute", code=proof + "\n  trivial"))
     assert result.output_type == "stream" and result.name == "stdout"
     assert result.text.strip() == "No goals"
 
@@ -242,6 +245,80 @@ def test_run_all_uses_existing_kernel_state_in_display_order(kernel_request):
     for _ in range(2):
         for cell, code in [("read", read), ("def", define)]:
             assert kernel_request("execute", cell=cell, code=code)["content"]["status"] == "ok"
+
+
+def test_run_all_continues_past_unfinished_exercise_until_real_error(kernel_client):
+    # Like JupyterLab, enqueue the entire notebook with stop_on_error enabled.
+    # Sending requests one at a time would miss an aborted queue.
+    cells = [
+        ("proof", "theorem exercise : True ∧ True := by\n  constructor"),
+        ("use", "#check exercise"),
+        ("independent", "#eval 6 * 7"),
+        ("typo", "#check exercsie"),
+        ("after", "#eval 0"),
+    ]
+    requests = []
+    for cell, code in cells:
+        msg = kernel_client.session.msg("execute_request", {"code": code, "stop_on_error": True},
+                                        metadata={"cellId": cell, "leanProof": cell == "proof"})
+        requests.append(msg["msg_id"])
+        kernel_client.shell_channel.send(msg)
+    replies = [kernel_client.get_shell_msg(timeout=20) for _ in cells]
+    assert [r["parent_header"]["msg_id"] for r in replies] == requests
+    assert [r["content"]["status"] for r in replies] == ["ok", "ok", "ok", "error", "aborted"]
+    assert [r["content"]["execution_count"] for r in replies[:4]] == [1, 2, 3, 4]
+    assert [r["metadata"].get("leanProofState") for r in replies[:4]] == ["open", "blocked", None, None]
+    assert all("leanDiagnostics" not in r["metadata"] for r in replies[:2])
+    opened, blocked, independent, typo = [execution_output(kernel_client, r) for r in replies[:4]]
+    assert opened.data["text/plain"].startswith("2 goals remaining\ncase left")
+    assert "case right" in opened.data["text/plain"]
+    assert blocked.metadata.leanProofState == "blocked"
+    assert blocked.data["text/plain"] == "Blocked by unfinished proof\nNeeds exercise"
+    assert independent.text.strip() == "42"
+    assert typo.ename == "LeanError" and "exercsie" in typo.evalue
+
+
+def test_unfinished_proofs_only_explain_exact_missing_names(kernel_request):
+    def run(cell, code, **meta):
+        return kernel_request("execute", cell=cell, code=code, metadata=meta)
+
+    proof = "theorem exercise : True := by"
+    assert run("proof", proof)["metadata"]["leanProofState"] == "open"
+    draft = "example : True := exercise"
+    assert "blockedBy" not in preview(kernel_request, draft)  # Exclude the cell's own old draft.
+    other = kernel_request("inspect", cell="other", code=draft, cursor_pos=len(draft),
+                           lean_cell_id="other")["content"]["data"]["application/vnd.lean.proof+json"]
+    assert other["blockedBy"] == ["exercise"] and not other["committed"]
+    assert run("other", "#check exercise\n#check typo")["content"]["status"] == "error"
+    assert run("other", "example : True := by")["content"]["status"] == "error"
+    assert run("other", "example : True := by nope", leanProof=True)["content"]["status"] == "error"
+    assert run("use", "theorem useIt : True := exercise")["metadata"]["leanProofState"] == "blocked"
+    assert run("check", "#check useIt")["metadata"]["leanProofState"] == "blocked"
+    assert run("proof", proof + " trivial")["content"]["status"] == "ok"
+    for cell, code in [("use", "theorem useIt : True := exercise"), ("check", "#check useIt")]:
+        fixed = run(cell, code)
+        assert fixed["content"]["status"] == "ok" and "leanProofState" not in fixed["metadata"]
+    # A subsequent unfinished edit leaves the previous working declaration available.
+    assert run("proof", proof)["metadata"]["leanProofState"] == "open"
+    for name in ["exercise", "useIt"]:
+        again = run("again", f"example : True := {name}")
+        assert again["content"]["status"] == "ok" and "leanProofState" not in again["metadata"]
+
+
+def test_unfinished_names_are_scoped_and_retired_on_rerun_or_deletion(kernel_request):
+    code = "namespace Demo\ntheorem exercise : True := by\nend Demo"
+    assert kernel_request("execute", code=code)["metadata"]["leanProofState"] == "open"
+
+    def check(name, deleted=None):
+        return kernel_request("execute", cell="check", code="#check " + name,
+                              metadata={"deletedCells": deleted or []})
+
+    assert check("exercise")["content"]["status"] == "error"
+    assert check("Demo.exercise")["metadata"]["leanProofState"] == "blocked"
+    kernel_request("execute", code=code.replace("exercise", "other"))
+    assert check("Demo.exercise")["content"]["status"] == "error"
+    assert check("Demo.other")["metadata"]["leanProofState"] == "blocked"
+    assert check("Demo.other", ["proof"])["content"]["status"] == "error"
 
 
 def test_explicit_evaluation_is_never_replayed_by_proof_or_completion(kernel_request, tmp_path):
@@ -327,10 +404,12 @@ def test_completed_branch_distinguishes_remaining_goals_from_tactic_errors(kerne
     assert result["goals"] == []
     remaining, = result["messages"]
     assert remaining["unsolvedGoals"] and remaining["message"].endswith("⊢ P")
-    assert kernel_request("execute", code=code)["content"]["status"] == "error"
+    ran = kernel_request("execute", code=code)
+    assert ran["content"]["status"] == "ok" and ran["metadata"]["leanProofState"] == "open"
 
     wrong = preview(kernel_request, code.replace("h.2", "h.1"))
     assert any(m["severity"] == 1 and not m["unsolvedGoals"] for m in wrong["messages"])
+    assert kernel_request("execute", code=code.replace("h.2", "h.1"))["content"]["status"] == "error"
     assert preview(kernel_request, code + "\n  · exact h.1")["messages"] == []
 
 
@@ -349,9 +428,9 @@ def test_preview_before_first_run_does_not_define_theorem_or_count_as_execution(
 def test_proof_requests_through_jupyter(kernel_request):
     start = "theorem foo : True := by"
     done = start + "\n  trivial"
-    first = kernel_request("execute", code=start)["content"]
-    assert first["status"] == "error" and first["ename"] == "LeanError"
-    assert first["execution_count"] == 1
+    first = kernel_request("execute", code=start)
+    assert first["content"]["status"] == "ok" and first["metadata"]["leanProofState"] == "open"
+    assert first["content"]["execution_count"] == 1
     assert not kernel_request("inspect", code=done, cursor_pos=0)["content"]["found"]
 
     incomplete = preview(kernel_request, start)

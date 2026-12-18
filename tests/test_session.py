@@ -27,6 +27,17 @@ def test_execution_and_cell_local_output(lean):
     assert "d" not in lean.cells
 
 
+def test_unfinished_proof_does_not_publish_recovery_terms(lean):
+    proof = "theorem «trial 𝔸» : True := by"
+    assert lean.check(proof, "p", proof=True).pending == "open"
+    code = '#check ("𝔸", «trial 𝔸»)\n#eval 42'
+    result = lean.check(code, "query")
+    assert result.blocked_by == ("«trial 𝔸»",)
+    assert "sorry" not in result.text() and "No goals" not in result.text()
+    assert result.text().endswith("\n42")
+    assert not lean.cells
+
+
 def test_evaluations_run_once_per_execution_and_never_during_rebuilds(lean, tmp_path):
     counter = tmp_path / "ticks"
     action = f'IO.FS.withFile "{counter}" .append fun h => h.putStrLn "tick"'
