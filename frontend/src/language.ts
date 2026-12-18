@@ -1,5 +1,63 @@
-import { indentService, LanguageSupport, StreamLanguage } from '@codemirror/language';
+import {
+  ensureSyntaxTree, type IndentContext, indentService, indentUnit, LanguageSupport, StreamLanguage
+} from '@codemirror/language';
+import { Prec } from '@codemirror/state';
 import type { IEditorLanguageRegistry } from '@jupyterlab/codemirror';
+
+import { pending } from './unicode.js';
+
+// Use the highlighter's lexical state, including block comments and strings
+// that started on earlier lines. A trailing string still counts as a value.
+function codeBeforeBreak(context: IndentContext, pos: number) {
+  const { state } = context;
+  const { from } = context.lineAt(pos, -1);
+  const tree = ensureSyntaxTree(state, pos, 10);
+  if (!tree) return '';
+  let code = '';
+  let start = from;
+  tree.iterate({
+    from, to: pos,
+    enter(node) {
+      if (node.name !== 'comment' && node.name !== 'string') return;
+      code += state.sliceDoc(start, node.from) + (node.name === 'string' ? '""' : ' ');
+      start = Math.min(node.to, pos);
+    }
+  });
+  // Enter finishes a pending abbreviation (notably \. for a bullet) in
+  // the same transaction, after CodeMirror has asked for the new indent.
+  const abbreviation = state.field(pending, false)?.find(({ range }) =>
+    range.offset >= start && range.offsetEnd + 1 === pos);
+  if (abbreviation?.matchingSymbol) {
+    return (code + state.sliceDoc(start, abbreviation.range.offset) + abbreviation.matchingSymbol).trim();
+  }
+  return (code + state.sliceDoc(start, pos)).trim();
+}
+
+function opensBlock(code: string) {
+  // Alternatives line up with a standalone 'match'. An inline match, as
+  // in 'def f ... := match n with', needs its own indentation level.
+  return /(?:^|[\s([⟨{:=>])(?:by|do|where)$/.test(code) ||
+    /(?::=|=>|⇒)$/.test(code) || /\smatch\s.+\swith$/.test(code);
+}
+
+// Only suggest whitespace for a new line. Never reformat existing lines,
+// including pasted proofs or an intentionally dedented branch.
+const leanIndent = indentService.of((context, pos) => {
+  if (context.simulatedBreak !== pos) return undefined;
+  const { unit } = context;
+  const line = context.state.doc.lineAt(pos);
+  let indent = context.countColumn(line.text, line.text.search(/\S|$/));
+  let code = codeBeforeBreak(context, pos);
+  while (code.startsWith('·')) {
+    const body = code.slice(1).trimStart();
+    // A one-line solution usually leads straight to the next sibling bullet.
+    if (/^(?:exact\s+.+|rfl|assumption|trivial|contradiction|decide)$/.test(body) &&
+        !opensBlock(body)) return indent;
+    indent += Math.max(unit, code.length - body.length);
+    code = body;
+  }
+  return indent + (opensBlock(code) ? unit : 0);
+});
 
 export function registerLean(registry: IEditorLanguageRegistry) {
   if (registry.findByName('lean')) {
@@ -7,8 +65,23 @@ export function registerLean(registry: IEditorLanguageRegistry) {
   }
   const language = StreamLanguage.define({
     name: 'lean',
-    startState: () => ({ depth: 0 }),
+    startState: () => ({ depth: 0, stringEnd: '', raw: false }),
     token(stream, state) {
+      if (!state.depth && !state.stringEnd && stream.match(/^(?:r#*)?"/)) {
+        const opener = stream.current();
+        state.raw = opener.startsWith('r');
+        state.stringEnd = '"' + opener.slice(1, -1);
+      }
+      if (state.stringEnd) {
+        while (!stream.eol()) {
+          if (stream.match(state.stringEnd)) {
+            state.stringEnd = '';
+            break;
+          }
+          if (stream.next() === '\\' && !state.raw) stream.next();
+        }
+        return 'string';
+      }
       if (state.depth || stream.match('/-')) {
         if (!state.depth) {
           state.depth = 1;
@@ -28,7 +101,7 @@ export function registerLean(registry: IEditorLanguageRegistry) {
       }
       if (stream.match(/^--.*/)) return 'comment';
       if (stream.eatSpace()) return null;
-      if (stream.match(/^"(?:[^"\\]|\\.)*"?/)) return 'string';
+      if (stream.match(/^'(?:[^'\\]|\\.)'/u)) return 'string';
       if (stream.match(/^#\w+/)) return 'meta';
       if (stream.match(/^\d+/)) return 'number';
       if (stream.match(/^(theorem|example|lemma|def|abbrev|structure|class|instance|axiom|inductive|where|deriving|let|fun|have|show|if|then|else|match|with|import|open|section|namespace|end|variable|by|do|in|return|private|noncomputable|set_option)\b/)) return 'keyword';
@@ -42,16 +115,11 @@ export function registerLean(registry: IEditorLanguageRegistry) {
     },
     languageData: { commentTokens: { line: '--', block: { open: '/-', close: '-/' } } }
   });
-  const indent = indentService.of((context, pos) => {
-    if (context.simulatedBreak === pos) {
-      const before = context.lineAt(pos, -1).text;
-      const opensBlock = /\b(by|do|where)\s*(--.*)?$/.test(before);
-      return context.lineIndent(pos, -1) + (opensBlock ? 2 : 0);
-    }
-    return undefined;
-  });
   registry.addLanguage({
     name: 'lean', displayName: 'Lean 4', mime: 'text/x-lean',
-    extensions: ['lean'], support: new LanguageSupport(language, indent)
+    extensions: ['lean'],
+    // Use the same Lean step for Enter, Tab and Backspace, even in a
+    // notebook configured with JupyterLab's default four-space indentation.
+    support: new LanguageSupport(language, [Prec.high(indentUnit.of('  ')), leanIndent])
   });
 }

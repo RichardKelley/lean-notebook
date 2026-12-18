@@ -76,6 +76,16 @@ Use **Ctrl+Space** for local names or tactics inside a Code cell. This asks Lean
 check the whole draft and can run commands with side effects such as `#eval`.
 Completion never adds a declaration to later cells or advances the execution count.
 
+## Indent Lean code
+
+In **Code** and **Proof** cells, **Enter** adds two spaces after `by`, `do`, `where`,
+`:=`, and `=>`. A standalone `match` and its `|` alternatives line up. Use **Backspace**
+or **Shift + Tab** in the leading whitespace to return to the enclosing level.
+
+Type `\.` and press **Enter** to start an indented block under a `·` bullet. After
+a one-line proof such as `· exact h.2`, **Enter** lines up the next bullet. Pasting
+keeps the original indentation.
+
 ## Work on a proof
 
 1. Choose **Proof** from the toolbar's cell-type dropdown. Click inside the editor or
@@ -140,7 +150,7 @@ cell-relative diagnostic ranges from live inspections and execution replies. Hov
 uses the existing message without asking Lean to run again.
 
 - `make test` runs the real Lean and Jupyter tests, including the example notebook.
-- `make test-frontend` type-checks the extension and tests completions, diagnostics,
+- `make test-frontend` type-checks the extension and tests indentation, completions, diagnostics,
   live previews and Jupyter output. It also checks every entry in the installed Lean
   abbreviation table. Run `make setup` first.
 - `make build` type-checks and rebuilds the installed extension after frontend edits.
