@@ -13,7 +13,7 @@ import { markDiagnostics, markExecution } from './diagnostics.js';
 import { configureHover } from './hover.js';
 import { editorFor, registerInput } from './input.js';
 import { registerLean } from './language.js';
-import { ProofView, syncProofOutput, watchEditorEntry } from './proof.js';
+import { PreviewQueue, ProofView, syncProofOutput, watchEditorEntry } from './proof.js';
 
 function proofTarget(panel: NotebookPanel) {
   const { activeCell, selectedCells } = panel.content;
@@ -37,6 +37,7 @@ function setup(
 ) {
   const { content: notebook, sessionContext } = panel;
   const live = new Map<CodeCell, ProofView>();
+  const previews = new PreviewQueue(panel);
   const enabled = () => sessionContext.session?.kernel?.name === 'lean_proof';
   // A notebook in a split workspace may be much shorter than the window.
   const viewport = new ResizeObserver(([entry]) => {
@@ -98,6 +99,7 @@ function setup(
     update();
   }
   const reset = () => {
+    previews.reset();
     live.forEach(view => view.dispose());
     for (const cell of notebook.widgets) {
       if (cell instanceof CodeCell) {
@@ -119,7 +121,7 @@ function setup(
   syncCells();
 
   function createView(cell: CodeCell, mode: 'preview' | 'run') {
-    const view = new ProofView(panel, cell, mode);
+    const view = new ProofView(panel, cell, previews, mode);
     live.set(cell, view);
     view.disposed.connect(() => live.delete(cell));
     return view;

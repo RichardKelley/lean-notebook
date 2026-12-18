@@ -5,13 +5,17 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import subprocess
-from threading import RLock, Thread
+from threading import Event, RLock, Thread
 from time import monotonic
 from typing import BinaryIO
 
 
 class ServerError(Exception):
     pass
+
+
+class Superseded(Exception):
+    """An editor request has been replaced. Keep the Lean process alive."""
 
 
 def _read_messages(stream: BinaryIO, inbox: Queue) -> None:
@@ -54,6 +58,7 @@ class LeanServer:
         Thread(target=_read_messages, args=(self._process.stdout, self._inbox), daemon=True).start()
         self._version = 0
         self._source = None
+        self._checked = False
         self._diagnostics = []
         self._request("initialize", {
             "processId": os.getpid(),
@@ -71,14 +76,24 @@ class LeanServer:
             stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
             stream.flush()
 
-    def _request(self, method, params):
+    def _request(self, method, params, cancel: Event | None = None):
+        if cancel is not None and cancel.is_set():
+            raise Superseded
         self._request_id += 1
         self._send(method=method, params=params, id=self._request_id)
         deadline = monotonic() + 90
         while True:
+            # Lean may finish a cancelled request asynchronously. The ID and
+            # document version checks below keep late replies out of new work.
+            if cancel is not None and cancel.is_set():
+                self._send(method="$/cancelRequest", params={"id": self._request_id})
+                raise Superseded
+            remaining = max(0, deadline - monotonic())
             try:
-                msg = self._inbox.get(timeout=max(0, deadline - monotonic()))
+                msg = self._inbox.get(timeout=min(remaining, 0.025) if cancel is not None else remaining)
             except Empty as exc:
+                if monotonic() < deadline:
+                    continue
                 raise ServerError(f"Timed out waiting for Lean ({method}).") from exc
             if isinstance(msg, ServerError):
                 raise msg
@@ -109,35 +124,43 @@ class LeanServer:
             self._send(method="textDocument/didChange", params={
                 "textDocument": doc, "contentChanges": [{"text": source}]
             })
-        self._request("textDocument/waitForDiagnostics", doc)
+        # Cancelling the wait doesn't undo didOpen/didChange. A cursor move
+        # in the same source can wait again without replaying any commands.
         self._source = source
+        self._checked = False
 
-    def _query(self, source: str, method: str, position: dict | None):
+    def _query(self, source: str, method: str, position: dict | None, cancel: Event | None):
         try:
             if self._process is None or self._process.poll() is not None:
                 self._start()
+            if cancel is not None and cancel.is_set():
+                raise Superseded
             self._update(source)
+            if not self._checked:
+                doc = {"uri": self.uri, "version": self._version}
+                self._request("textDocument/waitForDiagnostics", doc, cancel)
+                self._checked = True
             if position is not None:
                 return self._request(method, {
                     "textDocument": {"uri": self.uri}, "position": position,
-                })
+                }, cancel)
         except (ServerError, OSError, KeyboardInterrupt):
             # The next check rebuilds the document from committed cells.
             self.close()
             raise
 
-    def check(self, source: str, position: dict | None):
-        goal = self._query(source, "$/lean/plainGoal", position)
+    def check(self, source: str, position: dict | None, cancel: Event | None = None):
+        goal = self._query(source, "$/lean/plainGoal", position, cancel)
         return self._diagnostics, goal["goals"] if goal else None
 
-    def complete(self, source: str, position: dict) -> list[dict]:
-        result = self._query(source, "textDocument/completion", position)
+    def complete(self, source: str, position: dict, cancel: Event | None = None) -> list[dict]:
+        result = self._query(source, "textDocument/completion", position, cancel)
         return result.get("items", []) if isinstance(result, dict) else result or []
 
     def hover(self, source: str, position: dict, *, committed: bool) -> str | None:
         # Never go through _query: starting Lean or changing the document
         # would elaborate code (including #eval) just by moving the pointer.
-        if self._process is None or self._process.poll() is not None or self._source is None:
+        if self._process is None or self._process.poll() is not None or not self._checked:
             return None
         # Earlier committed cells remain in the document, separated by a
         # blank line. A draft must match the entire checked document.

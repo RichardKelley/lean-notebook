@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import re
+from threading import Event
 from uuid import uuid4
 
 from .server import LeanServer, ServerError
@@ -84,7 +85,7 @@ class Session:
         )
 
     def complete(self, code: str, cell_id: str | None, cursor: int, *,
-                 names_only=False) -> tuple[int, int, dict[str, str]]:
+                 names_only=False, cancel: Event | None = None) -> tuple[int, int, dict[str, str]]:
         _, prefix = self._context(cell_id)
         # Lean returns unqualified labels for the final part of e.g. Nat.su.
         # Replace the rest of that identifier too when completing mid-word.
@@ -100,7 +101,8 @@ class Session:
             code = "#check " + token
             cursor = len(code)
 
-        items = self.server.complete(prefix + code + "\n", _position(code, cursor, prefix.count("\n")))
+        position = _position(code, cursor, prefix.count("\n"))
+        items = self.server.complete(prefix + code + "\n", position, cancel)
         matches = {}
         folded = word.casefold()
         for item in items:
@@ -121,12 +123,13 @@ class Session:
 
         return start, end, {name: matches[name] for name in sorted(matches, key=rank)[:200]}
 
-    def check(self, code: str, cell_id: str | None, *, preview=False, cursor=None) -> Result:
+    def check(self, code: str, cell_id: str | None, *, preview=False, cursor=None,
+              cancel: Event | None = None) -> Result:
         key = cell_id or str(uuid4())
         before, prefix = self._context(key)
         offset = prefix.count("\n")
         position = _position(code, cursor, offset) if cursor is not None else None
-        diagnostics, goals = self.server.check(prefix + code + "\n", position)
+        diagnostics, goals = self.server.check(prefix + code + "\n", position, cancel)
         last_line = code.count("\n")
 
         def local(pos):

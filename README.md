@@ -128,6 +128,13 @@ Long proofs scroll inside the editor so the live goals stay visible below it. Th
 grows to about 55% of the notebook pane's height. Scroll within the goal panel to review
 earlier hypotheses or additional goals. Short proofs use only the space they need.
 
+You can keep editing several proofs while Lean is busy. A newer edit replaces an
+obsolete preview of the same proof. During an explicit run, JupyterLab holds the latest
+preview for each proof until the run finishes. Explicit runs keep their execution order.
+A slow check that is still current can delay other cells. Blocking IO such as
+`#eval IO.sleep 3000` may run to completion even after an edit. Cancelling a
+preview cannot undo side effects.
+
 Choose **Code** to turn off proof mode and keep the source and last execution output.
 In a regular code cell, **Ctrl + Enter** runs the cell in place without changing its type.
 
@@ -157,12 +164,17 @@ The notebook stores the output from the last explicit execution.
 The extension in `frontend/src` listens for JupyterLab execution, edit and cursor events.
 It sends a debounced Jupyter inspection request with the cell ID. The kernel waits for Lean's
 diagnostics and queries `$/lean/plainGoal` at the cursor. These inspections leave Jupyter's
-execution count unchanged. The extension discards stale responses. CodeMirror displays
-cell-relative diagnostic ranges from live inspections and execution replies. Diagnostic
+execution count unchanged. The extension discards stale responses. The kernel uses
+ipykernel 7's shell receiver thread to flag outdated preview and completion requests
+by client and cell. The shell processes requests in order, skips superseded drafts
+and sends `$/cancelRequest` to Lean when a pending query becomes obsolete.
+CodeMirror displays cell-relative diagnostics from live inspections and execution replies. Diagnostic
 tooltips use the existing messages. Type tooltips send a separate inspection request
 with `lean_hover_id` and query `textDocument/hover` only on matching source.
 
 - `make test` runs the real Lean and Jupyter tests, including the example notebook.
+- `uv run --locked pytest -q -s -k busy_proofs` times two explicit runs and both
+  updated proofs after replacing a five-second tactic in a warm kernel.
 - `make test-frontend` type-checks the extension and tests indentation, completions, hover, diagnostics,
   live previews and Jupyter output. It also checks every entry in the installed Lean
   abbreviation table. Run `make setup` first.

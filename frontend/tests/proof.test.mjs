@@ -15,7 +15,7 @@ for (const name of ['window', 'document', 'Element', 'HTMLElement', 'Node', 'Mou
 globalThis.DragEvent = window.MouseEvent;
 globalThis.ResizeObserver = class { observe() {} disconnect() {} };
 const { Panel, Widget } = await import('@lumino/widgets');
-const { ProofView, syncProofOutput, watchEditorEntry } = await import('../lib/proof.js');
+const { PreviewQueue, ProofView, syncProofOutput, watchEditorEntry } = await import('../lib/proof.js');
 const style = document.createElement('style');
 style.textContent = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
 document.head.append(style);
@@ -24,9 +24,12 @@ function reply(goals = [], messages = []) {
   return { content: { status: 'ok', data: { 'application/vnd.lean.proof+json': { goals, messages } } } };
 }
 
-function fixture(t, mode = 'run') {
-  const kernel = { anyMessage: new Signal({}), requestInspect: t.mock.fn(async () => reply()) };
-  const panel = { sessionContext: { session: { kernel } }, content: {} };
+function fixture(t, mode = 'run', id = 'proof', notebook) {
+  const kernel = notebook?.kernel ?? { anyMessage: new Signal({}), requestInspect: t.mock.fn(async () => reply()) };
+  const panel = notebook?.panel ?? {
+    sessionContext: { session: { kernel }, iopubMessage: new Signal({}) }, content: {}
+  };
+  const queue = notebook?.queue ?? new PreviewQueue(panel);
   const cell = new Panel();
   const output = new Widget();
   output.addClass('jp-Cell-outputWrapper');
@@ -41,12 +44,12 @@ function fixture(t, mode = 'run') {
   };
   cell.editor = { editor, getCursorPosition: () => cursor, getOffsetAt: pos => pos, hasFocus: () => true };
   cell.model = {
-    id: 'proof', selections: { changed: new Signal({}) },
+    id, selections: { changed: new Signal({}) },
     sharedModel: { changed: new Signal({}), getSource: () => code }
   };
-  const view = new ProofView(panel, cell, mode);
+  const view = new ProofView(panel, cell, queue, mode);
   return {
-    kernel, view, cell, panel, output, editor,
+    kernel, view, cell, panel, output, editor, queue,
     move(pos = cursor) {
       cursor = pos;
       cell.model.selections.changed.emit();
@@ -261,8 +264,66 @@ test('finishing a tactic before the pause cancels its error', async t => {
   assert.equal(diagnosticCount(editor.state), 0);
 });
 
+test('two busy proofs send their latest edits and ignore late goals and failures', async t => {
+  const a = fixture(t, 'preview', 'a');
+  const b = fixture(t, 'preview', 'b', a);
+  const requests = [];
+  a.kernel.requestInspect.mock.mockImplementation(request => {
+    const pending = Promise.withResolvers();
+    requests.push({ ...request, ...pending });
+    return pending.promise;
+  });
+  a.edit('example : False := by sleep 5000');
+  b.edit('example : False := by sleep 3000');
+  await wait(210);
+  assert.equal(requests.length, 2);
+  for (const n of [1, 2, 3]) {
+    a.edit(`example : ${n} = 3 := by`);
+    b.edit(`example : ${n} = 4 := by`);
+  }
+  await wait(210);
+  assert.deepEqual(requests.slice(2).map(r => [r.lean_cell_id, r.code]), [
+    ['a', 'example : 3 = 3 := by'], ['b', 'example : 3 = 4 := by']
+  ]);
+  requests[3].resolve(reply(['⊢ 3 = 4']));
+  requests[2].resolve(reply(['⊢ 3 = 3']));
+  await wait(0);
+  requests[0].resolve(reply(['⊢ False']));
+  requests[1].reject(new Error('late failure'));
+  await wait(0);
+  for (const [proof, target] of [[a, '⊢ 3 = 3'], [b, '⊢ 3 = 4']]) {
+    assert.equal(proof.view.node.querySelector('.lean-goal').textContent, target);
+    assert.equal(proof.view.node.dataset.state, 'ok');
+    assert.equal(diagnosticCount(proof.editor.state), 0);
+  }
+});
+
+test('an explicit run holds only the latest edits for each still-open proof', async t => {
+  const a = fixture(t, 'preview', 'a');
+  const status = (execution_state, msg_type = 'execute_request') => a.panel.sessionContext.iopubMessage.emit({
+    header: { msg_type: 'status' }, parent_header: { msg_type },
+    content: { execution_state }
+  });
+  status('busy');
+  const b = fixture(t, 'preview', 'b', a);
+  const closed = fixture(t, 'preview', 'closed', a);
+  closed.view.preview();
+  a.edit('example : 1 = 2 := by');
+  b.edit('example : 2 = 3 := by');
+  await wait(210);
+  closed.view.dispose();
+  a.edit('example : 1 = 1 := by');
+  b.edit('example : 2 = 2 := by');
+  await wait(210);
+  status('idle', 'kernel_info_request');
+  assert.equal(a.kernel.requestInspect.mock.callCount(), 0);
+  status('idle');
+  assert.deepEqual(a.kernel.requestInspect.mock.calls.map(c => c.arguments[0].code),
+    ['example : 1 = 1 := by', 'example : 2 = 2 := by']);
+});
+
 test('a late preview cannot replace a rerun’s error output', async t => {
-  const { view, cell, panel, output, kernel, edit, outputVisible } = fixture(t);
+  const { view, cell, panel, output, kernel, edit, outputVisible, queue } = fixture(t);
   const delayed = Promise.withResolvers();
   kernel.requestInspect.mock.mockImplementation(() => delayed.promise);
   view.executionFinished();
@@ -270,7 +331,7 @@ test('a late preview cannot replace a rerun’s error output', async t => {
   await wait(200);
   assert.ok(!outputVisible());
   view.dispose();
-  const rerun = new ProofView(panel, cell);
+  const rerun = new ProofView(panel, cell, queue);
   output.node.textContent = 'LeanError';
   rerun.executionFinished();
   delayed.resolve(reply());

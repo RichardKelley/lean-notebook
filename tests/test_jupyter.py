@@ -1,4 +1,5 @@
 from pathlib import Path
+from time import monotonic, sleep
 
 from jupyter_client.manager import run_kernel, start_new_kernel
 import nbformat
@@ -55,6 +56,64 @@ def test_graceful_kernel_shutdown(tmp_path, busy):
     assert process.returncode == 0, errors
     assert "broken pipe" not in errors.lower()
     assert "Traceback" not in errors
+
+
+def test_busy_proofs_skip_old_drafts_and_preserve_execution_order(kernel_client, tmp_path):
+    pending = []
+
+    def send(kind, cell, code):
+        content = {"code": code}
+        if kind != "execute":
+            content.update(lean_cell_id=cell, cursor_pos=len(code))
+        msg = kernel_client.session.msg(kind + "_request", content, metadata={"cellId": cell})
+        kernel_client.shell_channel.send(msg)
+        pending.append(msg["msg_id"])
+
+    def receive():
+        reply = kernel_client.get_shell_msg(timeout=10)
+        assert reply["parent_header"]["msg_id"] == pending.pop(0)
+        assert reply["content"]["status"] == "ok"
+        return reply["content"]
+
+    # Warm up Lean before timing the slow tactic. Wait for the shell to
+    # start working on A before queuing B and the explicit runs.
+    send("execute", "base", "def base : Nat := 40")
+    assert receive()["execution_count"] == 1
+    send("inspect", "a", "example : False := by sleep 5000")
+    while True:
+        msg = kernel_client.get_iopub_msg(timeout=10)
+        if (msg["parent_header"].get("msg_id") == pending[0] and msg["msg_type"] == "status"
+                and msg["content"]["execution_state"] == "busy"):
+            break
+    sleep(0.15)
+    start = monotonic()
+    marker = tmp_path / "obsolete"
+    obsolete = f'#eval IO.FS.writeFile "{marker}" "ran"\nexample : False := by'
+    send("inspect", "b", obsolete)
+    send("complete", "b", obsolete + " tri")
+    send("inspect", "one", obsolete)
+    send("execute", "one", "def first := base + 1")
+    send("execute", "two", "def second := first + 1")
+    send("inspect", "b", "example : second = 41 := by")
+    send("inspect", "b", "example : second = 42 := by")
+    send("inspect", "a", "example : first = 41 := by")
+
+    assert not receive()["found"]  # A was interrupted.
+    assert not receive()["found"]  # B was skipped before it ran.
+    assert receive()["matches"] == []
+    assert not receive()["found"]  # Running a cell supersedes its preview.
+    assert receive()["execution_count"] == 2
+    assert receive()["execution_count"] == 3
+    assert not receive()["found"]
+    for goal in ("⊢ second = 42", "⊢ first = 41"):
+        result = receive()["data"]["application/vnd.lean.proof+json"]
+        assert result["goals"] == [goal] and not result["committed"]
+    elapsed = monotonic() - start
+    print(f"Two explicit runs and the latest goals for both proofs took {elapsed:.3f}s")
+    assert elapsed < 4, "the superseded five-second tactic blocked the shell"
+    assert not marker.exists()
+    send("execute", "verify", "example : second = 42 := by rfl")
+    assert receive()["execution_count"] == 4
 
 
 @pytest.fixture

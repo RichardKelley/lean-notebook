@@ -70,6 +70,39 @@ export function watchEditorEntry(
   });
 }
 
+// Hold drafts locally only while an explicit run is actually executing.
+// A busy inspection must still receive edits so the kernel can cancel it.
+export class PreviewQueue {
+  private waiting?: Set<() => void>;
+
+  constructor(panel: NotebookPanel) {
+    panel.sessionContext.iopubMessage.connect((_, msg) => {
+      if (msg.header.msg_type !== 'status' || msg.parent_header.msg_type !== 'execute_request' ||
+          !('execution_state' in msg.content)) return;
+      if (msg.content.execution_state === 'busy') {
+        this.waiting ??= new Set();
+      } else if (msg.content.execution_state === 'idle' && this.waiting) {
+        const ready = this.waiting;
+        this.waiting = undefined;
+        ready.forEach(check => check());
+      }
+    }, panel);
+  }
+
+  schedule(check: () => void) {
+    if (this.waiting) this.waiting.add(check);
+    else check();
+  }
+
+  cancel(check: () => void) {
+    this.waiting?.delete(check);
+  }
+
+  reset() {
+    this.waiting = undefined;
+  }
+}
+
 /** Transient UI. Keep the notebook's saved output at its last explicit run. */
 export class ProofView extends Widget {
   private readonly heading = element('strong', 'lean-title');
@@ -81,9 +114,11 @@ export class ProofView extends Widget {
   private executing: boolean;
   private cursor: number;
   private pending = false;
-  private checking = false;
 
-  constructor(private panel: NotebookPanel, private cell: CodeCell, mode: 'preview' | 'run' = 'run') {
+  constructor(
+    private panel: NotebookPanel, private cell: CodeCell, private queue: PreviewQueue,
+    mode: 'preview' | 'run' = 'run'
+  ) {
     super();
     this.executing = mode === 'run';
     this.hide();
@@ -158,6 +193,7 @@ export class ProofView extends Widget {
   private cancelCheck() {
     this.revision++;
     this.pending = false;
+    this.queue.cancel(this.check);
     window.clearTimeout(this.timer);
   }
 
@@ -180,21 +216,16 @@ export class ProofView extends Widget {
       this.show();
       this.resize.observe(this.cell.node);
     }
-    this.timer = window.setTimeout(() => {
-      this.pending = true;
-      void this.check();
-    }, 160);
+    this.timer = window.setTimeout(() => this.queue.schedule(this.check), 160);
   }
 
-  // At most one in-flight request and one pending edit per cell.
-  private async check() {
+  // Send the debounced revision even if an older check hasn't returned.
+  // Receiving the newer source lets the kernel abandon obsolete work.
+  private check = async () => {
     const kernel = this.panel.sessionContext.session?.kernel;
-    if (this.checking || this.isDisposed || !kernel || !this.pending) {
-      return;
-    }
-    this.checking = true;
-    this.pending = false;
+    if (this.isDisposed || !kernel) return;
     const revision = this.revision;
+    const current = () => revision === this.revision && kernel === this.panel.sessionContext.session?.kernel;
     try {
       const code = this.cell.model.sharedModel.getSource();
       const cursor = this.cursor === 0 && !this.cell.editor?.hasFocus() ? code.length : this.cursor;
@@ -205,9 +236,7 @@ export class ProofView extends Widget {
         lean_cell_id: this.cell.model.id
       };
       const { content } = await kernel.requestInspect(request);
-      if (revision !== this.revision) {
-        return;
-      }
+      if (!current() || (content.status === 'ok' && content.found === false)) return;
       const result = content.status === 'ok'
         ? content.data['application/vnd.lean.proof+json'] as unknown as Proof | {error: string}
         : undefined;
@@ -216,19 +245,14 @@ export class ProofView extends Widget {
       }
       this.renderProof(result);
     } catch (error) {
-      if (revision === this.revision) {
+      if (current()) {
         markDiagnostics(this.cell);
         this.node.dataset.state = 'error';
         this.heading.textContent = 'Check failed';
         this.body.textContent = String(error);
       }
-    } finally {
-      this.checking = false;
-      if (this.pending) {
-        void this.check();
-      }
     }
-  }
+  };
 
   // Measure the pause from the edit so a slow Lean reply adds no extra delay.
   private afterTyping(apply: () => void) {

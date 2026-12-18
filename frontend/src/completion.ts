@@ -28,8 +28,8 @@ export function leanSource(panel: NotebookPanel, cell: CodeCell): CompletionSour
     if (!current()) return null;
     // CodeMirror otherwise tries to reuse a pending query after further typing.
     context.addEventListener('abort', () => {}, { onDocChange: true });
-    // A busy kernel can't cancel a request already on the shell channel.
-    // Only the latest edit should send a follow-up when the channel frees up.
+    // One completion at a time. A newer proof preview can supersede a
+    // slow completion in the kernel while the next edit waits here.
     if (inFlight) {
       await inFlight;
       if (!current()) return null;

@@ -1,5 +1,8 @@
+from threading import Event
+
 import pytest
 
+from lean_notebook.server import Superseded
 from lean_notebook.session import Session
 
 
@@ -73,7 +76,7 @@ def test_utf16_position_and_prefix(lean, monkeypatch):
     lean.cells = {"a": "-- a\n-- b"}
     code = "example : True := by\n  /- 𝔸 -/ trivial"
 
-    def inspect(source, position):
+    def inspect(source, position, cancel=None):
         assert source == "-- a\n-- b\n\n" + code + "\n"
         assert position == {"line": 4, "character": len("  /- 𝔸 -/") + 1}
         return [], []
@@ -86,6 +89,32 @@ def test_recover_after_server_exit(lean):
     assert not lean.check("def answer := 42", "a").failed
     lean.server.close()
     assert lean.check("#eval answer", "b").text() == "42"
+
+
+def test_cursor_move_reuses_the_document_after_cancelling_diagnostics(lean, monkeypatch):
+    code = "example (h : True) : True := by\n  exact h"
+    cancel = Event()
+    sent = []
+    send = lean.server._send
+
+    def observe(**msg):
+        send(**msg)
+        sent.append(msg.get("method"))
+        if msg.get("method") == "textDocument/waitForDiagnostics":
+            cancel.set()
+
+    monkeypatch.setattr(lean.server, "_send", observe)
+    with pytest.raises(Superseded):
+        lean.check(code, "proof", preview=True, cursor=len(code), cancel=cancel)
+    assert "$/cancelRequest" in sent
+    assert lean.hover(code, "proof", code.index("h :")) is None
+    result = lean.check(code, "proof", preview=True, cursor=code.index("\n"))
+    assert result.goals == ["h : True\n⊢ True"]
+    assert sent.count("textDocument/didOpen") == 1
+    assert "textDocument/didChange" not in sent
+    assert sent.count("textDocument/waitForDiagnostics") == 2
+    assert "h : True" in lean.hover(code, "proof", code.index("h :"))
+    assert lean.cells == {}
 
 
 def test_hover_never_starts_restarts_or_switches_documents(lean, monkeypatch):

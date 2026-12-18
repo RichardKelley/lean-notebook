@@ -1,12 +1,21 @@
 """Jupyter entry point. The kernel owns one Lean session per notebook."""
 
-from threading import Event, current_thread
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from threading import Event, Lock, current_thread
 
 from ipykernel.kernelapp import IPKernelApp
 from ipykernel.kernelbase import Kernel
 
-from .server import ServerError
+from .server import ServerError, Superseded
 from .session import Session
+
+
+@dataclass
+class Draft:
+    msg_id: str
+    code: str
+    cancelled: Event = field(default_factory=Event)
 
 
 class LeanKernel(Kernel):
@@ -21,6 +30,59 @@ class LeanKernel(Kernel):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.lean = Session()
+        self._draft_lock = Lock()
+        self._drafts: dict[tuple[str, str, str], Draft] = {}
+
+    async def shell_channel_thread_main(self, msg):
+        # ipykernel 7 receives messages here even while the shell is blocked
+        # in Lean. Peek at the signed envelope without consuming it. Leave
+        # dispatch, execution order and all replies to the usual shell loop.
+        try:
+            _, frames = self.session.feed_identities(msg, copy=False)
+            parent = self.session.deserialize(frames, content=False, copy=False)
+            kind = parent["msg_type"]
+            if kind in ("inspect_request", "complete_request"):
+                content = self.session.unpack(parent["content"])
+                if cell := content.get("lean_cell_id"):
+                    self._supersede(parent, cell, content["code"])
+            elif kind == "execute_request" and (cell := parent["metadata"].get("cellId")):
+                self._supersede(parent, cell, None)
+        except Exception:
+            # The normal dispatcher validates and logs malformed requests.
+            self.log.debug("Unable to inspect incoming request", exc_info=True)
+        await super().shell_channel_thread_main(msg)
+
+    def _supersede(self, parent, cell, code):
+        client = parent["header"]["session"]
+        kind = parent["msg_type"]
+        with self._draft_lock:
+            for request in ("inspect_request", "complete_request"):
+                old = self._drafts.get((client, cell, request))
+                # A completion and a goal query can share the same document.
+                if old and (kind == request or code != old.code):
+                    old.cancelled.set()
+            if code is not None:
+                self._drafts[client, cell, kind] = Draft(parent["msg_id"], code)
+
+    @contextmanager
+    def _draft(self, parent):
+        key = (parent["header"]["session"], parent["content"].get("lean_cell_id"), parent["msg_type"])
+        with self._draft_lock:
+            draft = self._drafts.get(key)
+        if draft is None:
+            # An ordinary completion, or a client without a shell receiver thread.
+            yield None
+            return
+        if draft.msg_id != parent["msg_id"]:
+            raise Superseded
+        try:
+            if draft.cancelled.is_set():
+                raise Superseded
+            yield draft.cancelled
+        finally:
+            with self._draft_lock:
+                if self._drafts.get(key) is draft:
+                    del self._drafts[key]
 
     def init_metadata(self, parent):
         metadata = super().init_metadata(parent)
@@ -71,11 +133,12 @@ class LeanKernel(Kernel):
         content = parent["content"]
         cell_id = content.get("lean_cell_id") or parent["metadata"].get("cellId")
         try:
-            start, end, items = self.lean.complete(
-                code, cell_id, cursor_pos,
-                names_only=not cell_id or content.get("lean_names_only", False),
-            )
-        except (ServerError, OSError, KeyboardInterrupt):
+            with self._draft(parent) as cancel:
+                start, end, items = self.lean.complete(
+                    code, cell_id, cursor_pos, cancel=cancel,
+                    names_only=not cell_id or content.get("lean_names_only", False),
+                )
+        except (Superseded, ServerError, OSError, KeyboardInterrupt):
             # An interrupted completion shouldn't turn into a cell error.
             start = end = cursor_pos
             items = {}
@@ -85,7 +148,8 @@ class LeanKernel(Kernel):
         }
 
     async def do_inspect(self, code, cursor_pos, detail_level=0, omit_sections=()):
-        content = self.get_parent()["content"]
+        parent = self.get_parent()
+        content = parent["content"]
         hover_id = content.get("lean_hover_id")
         if hover_id:
             try:
@@ -102,12 +166,15 @@ class LeanKernel(Kernel):
             return {"status": "ok", "found": False, "data": {}, "metadata": {}}
 
         try:
-            result = self.lean.check(code, cell_id, preview=True, cursor=cursor_pos)
+            with self._draft(parent) as cancel:
+                result = self.lean.check(code, cell_id, preview=True, cursor=cursor_pos, cancel=cancel)
             data = {
                 "goals": result.goals,
                 "messages": result.messages,
                 "committed": self.lean.cells.get(cell_id) == code,
             }
+        except Superseded:
+            return {"status": "ok", "found": False, "data": {}, "metadata": {}}
         except (ServerError, OSError, KeyboardInterrupt) as exc:
             data = {"error": str(exc) or "Lean interrupted"}
         return {"status": "ok", "found": True, "metadata": {},
