@@ -23,11 +23,8 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - uses: astral-sh/setup-uv@v7
-      - uses: leanprover/lean-action@v1
-        with:
-          auto-config: 'false'
-          use-github-cache: 'false'
-          use-mathlib-cache: 'false'
+      - name: Install Lean
+        run: bash .github/scripts/setup-lean.sh
       - name: Check release tag against the Python package version
         if: github.event_name == 'release'
         run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
