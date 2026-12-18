@@ -12,7 +12,7 @@ import { configureCompletions, registerCompletionKeys } from './completion.js';
 import { markDiagnostics, markExecution } from './diagnostics.js';
 import { editorFor, registerInput } from './input.js';
 import { registerLean } from './language.js';
-import { ProofView, watchEditorEntry } from './proof.js';
+import { ProofView, syncProofOutput, watchEditorEntry } from './proof.js';
 
 function proofTarget(panel: NotebookPanel) {
   const { activeCell, selectedCells } = panel.content;
@@ -56,12 +56,14 @@ function setup(panel: NotebookPanel, commands: JupyterFrontEnd['commands'], upda
       }
       const sync = () => {
         cell.toggleClass('lean-marked', enabled() && isProof(cell));
+        syncProofOutput(cell);
         if (!enabled() || !isProof(cell)) {
           live.get(cell)?.dispose();
         }
       };
       if (!watched.has(cell)) {
         watched.add(cell);
+        cell.model.outputs.changed.connect(() => syncProofOutput(cell), cell);
         const configure = () => {
           const view = editorFor(cell);
           if (view) configureCompletions(view, panel, cell);

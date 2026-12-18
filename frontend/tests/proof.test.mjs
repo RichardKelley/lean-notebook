@@ -15,7 +15,7 @@ for (const name of ['window', 'document', 'Element', 'HTMLElement', 'Node', 'Mou
 globalThis.DragEvent = window.MouseEvent;
 globalThis.ResizeObserver = class { observe() {} disconnect() {} };
 const { Panel, Widget } = await import('@lumino/widgets');
-const { ProofView, watchEditorEntry } = await import('../lib/proof.js');
+const { ProofView, syncProofOutput, watchEditorEntry } = await import('../lib/proof.js');
 const style = document.createElement('style');
 style.textContent = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
 document.head.append(style);
@@ -122,6 +122,29 @@ test('typing can restart a preview when the editor already has focus', async t =
   interact('beforeinput');
   await wait(200);
   assert.equal(kernel.requestInspect.mock.callCount(), 1);
+});
+
+test('only a standalone No goals stream in a Proof cell gets the green header', t => {
+  const { cell } = fixture(t);
+  const stream = text => ({ type: 'stream', data: { 'application/vnd.jupyter.stdout': text } });
+  function styled(...outputs) {
+    cell.model.outputs = { length: outputs.length, get: index => outputs[index] };
+    syncProofOutput(cell);
+    return cell.hasClass('lean-no-goals');
+  }
+  const success = stream('No goals\n');
+  assert.ok(!styled(success));
+  cell.addClass('lean-marked');
+  assert.ok(styled(success));
+  assert.ok(!styled());
+  assert.ok(styled(stream('No goals')));
+  assert.ok(!styled({ type: 'error', data: {} }));
+  assert.ok(!styled({ type: 'stream', data: { 'application/vnd.jupyter.stderr': 'No goals\n' } }));
+  assert.ok(!styled(stream('No goals\n1:1: warning: declaration uses sorry\n')));
+  assert.ok(!styled(success, stream('another result')));
+  assert.ok(styled(success));
+  cell.removeClass('lean-marked');
+  assert.ok(!styled(success));
 });
 
 test('execution keeps native output until the cursor moves, including after focus returns', async t => {

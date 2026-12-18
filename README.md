@@ -97,9 +97,9 @@ keeps the original indentation.
    or the toolbar's **Run** button to execute and advance to the next cell. JupyterLab
    creates a new cell when you reach the end of the notebook.
 
-Each run shows the usual Jupyter output or error. Editing the proof or moving the cursor
-brings back the **Live** preview. It follows the cursor without incrementing the execution
-count or changing what later cells can use.
+The **No goals** heading is green after a run and in the preview. Only the
+interactive preview says **Live**. Click in the editor or move the cursor to bring
+it back without incrementing the execution count or changing what later cells can use.
 
 When you finish a branch, the **Live** preview shows any remaining goals. For example,
 after `· exact h.2` in `swapAnd`, the panel shows **1 goal remaining** with target `⊢ P`.

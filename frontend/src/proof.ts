@@ -36,6 +36,15 @@ function element(tag: string, className: string, text = '') {
   return node;
 }
 
+// Keep the standard stream output (including copy, collapse and export).
+// Only the standalone success message gets the live goal header's styling.
+export function syncProofOutput(cell: CodeCell) {
+  const { outputs } = cell.model;
+  const output = cell.hasClass('lean-marked') && outputs.length === 1 ? outputs.get(0) : undefined;
+  const text = output?.type === 'stream' ? output.data['application/vnd.jupyter.stdout'] : undefined;
+  cell.toggleClass('lean-no-goals', text === 'No goals\n' || text === 'No goals');
+}
+
 // A notebook can restore focus on load and after running a cell. Neither is
 // an invitation to elaborate Lean code. Wait for an editor interaction.
 export function watchEditorEntry(
