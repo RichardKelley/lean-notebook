@@ -17,7 +17,7 @@ import { Signal } from '@lumino/signaling';
 import { pickSymbol } from './picker.js';
 import { finish, finishInput, matchesLanguage, pending, unicodeInput } from './unicode.js';
 
-function editorFor(cell?: Cell | null) {
+export function editorFor(cell?: Cell | null) {
   const editor = cell?.editor;
   return editor instanceof CodeMirrorEditor ? editor.editor : undefined;
 }

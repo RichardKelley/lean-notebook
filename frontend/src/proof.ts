@@ -3,11 +3,30 @@ import type { CodeCell } from '@jupyterlab/cells';
 import type { NotebookPanel } from '@jupyterlab/notebook';
 import { PanelLayout, Widget } from '@lumino/widgets';
 
+import { afterCompletion } from './completion.js';
 import { type LeanMessage, markDiagnostics } from './diagnostics.js';
 
 interface Proof {
   goals: string[] | null;
   messages: LeanMessage[];
+}
+
+// A finished bullet can have no goals at the cursor while Lean still reports
+// open sibling branches on the entire 'by' block. Prefer the focused goals.
+function liveProof({ goals, messages }: Proof) {
+  const diagnostics: LeanMessage[] = [];
+  const remaining: string[] = [];
+  for (const m of messages) {
+    // Already-running kernels may only provide the plain diagnostic text.
+    if (m.unsolvedGoals ?? (m.severity === 1 && m.message.startsWith('unsolved goals\n'))) {
+      if (!goals?.length) {
+        remaining.push(...m.message.replace(/^unsolved goals\n/, '').split('\n\n'));
+      }
+    } else {
+      diagnostics.push(m);
+    }
+  }
+  return { goals: remaining.length ? remaining : goals, remaining: remaining.length > 0, diagnostics };
 }
 
 function element(tag: string, className: string, text = '') {
@@ -48,6 +67,7 @@ export class ProofView extends Widget {
   private readonly body = element('div', 'lean-body');
   private readonly resize = new ResizeObserver(() => this.revealProof());
   private timer?: number;
+  private diagnosticsAfter = 0;
   private revision = 0;
   private executing: boolean;
   private cursor: number;
@@ -121,6 +141,7 @@ export class ProofView extends Widget {
 
   private onChange(_: unknown, change: { sourceChange?: unknown }) {
     if (change.sourceChange) {
+      this.diagnosticsAfter = performance.now() + 750;
       this.refresh();
     }
   }
@@ -200,21 +221,29 @@ export class ProofView extends Widget {
     }
   }
 
-  private renderProof({ goals, messages }: Proof) {
-    markDiagnostics(this.cell, messages);
+  // Measure the pause from the edit so a slow Lean reply adds no extra delay.
+  private afterTyping(apply: () => void) {
+    const revision = this.revision;
+    const show = () => afterCompletion(this.cell, () => {
+      if (revision === this.revision) apply();
+    });
+    const delay = this.diagnosticsAfter - performance.now();
+    if (delay > 0) this.timer = window.setTimeout(show, delay);
+    else show();
+  }
+
+  private renderProof(proof: Proof) {
     const previousGoal = this.body.querySelector('.lean-goal')?.textContent;
     const previousScroll = this.body.scrollTop;
     this.body.replaceChildren();
-    const diagnostics = messages.filter(m =>
-      !goals?.length || !m.message.startsWith('unsolved goals\n')
-    );
+    const { goals, remaining, diagnostics } = liveProof(proof);
     const hasError = diagnostics.some(m => m.severity === 1);
     const warning = diagnostics.some(m => m.severity === 2);
-    const open = diagnostics.length < messages.length || warning;
-    this.node.dataset.state = hasError ? 'error' : open ? 'open' : 'ok';
+    const open = diagnostics.length < proof.messages.length || warning;
+    this.node.dataset.state = open ? 'open' : 'ok';
     this.heading.textContent = goals?.length
-      ? `${goals.length} goal${goals.length === 1 ? '' : 's'} at cursor`
-      : hasError ? 'Lean error' : warning ? 'Check warnings' : goals ? 'No goals' : 'No tactic at cursor';
+      ? `${goals.length} goal${goals.length === 1 ? '' : 's'} ${remaining ? 'remaining' : 'at cursor'}`
+      : hasError || warning ? 'Checking…' : goals ? 'No goals' : 'No tactic at cursor';
     for (const goal of goals ?? []) {
       const pre = element('pre', 'lean-goal');
       const target = goal.search(/^⊢/m);
@@ -225,15 +254,16 @@ export class ProofView extends Widget {
       }
       this.body.append(pre);
     }
-    for (const d of diagnostics) {
-      const label = ['', 'Error', 'Warning', 'Info', 'Hint'][d.severity];
-      const message = element('div', 'lean-diagnostic');
-      message.dataset.severity = String(d.severity);
-      message.append(
-        element('span', 'lean-location', `${label} · ${d.line}:${d.column}`),
-        element('pre', '', d.message)
-      );
-      this.body.append(message);
+    // Show goals immediately. A partial tactic shouldn't turn the panel red
+    // or add an underline while the user is still choosing a completion.
+    if (hasError || warning) {
+      this.afterTyping(() => {
+        if (hasError) this.node.dataset.state = 'error';
+        if (!goals?.length) this.heading.textContent = hasError ? 'Lean error' : 'Check warnings';
+        this.renderDiagnostics(diagnostics);
+      });
+    } else {
+      this.renderDiagnostics(diagnostics);
     }
 
     // Show the first conclusion beneath a long context, leaving as many
@@ -246,6 +276,20 @@ export class ProofView extends Widget {
       this.body.scrollTop = first && target
         ? Math.max(0, Math.min(target.offsetTop, first.clientHeight - this.body.clientHeight))
         : 0;
+    }
+  }
+
+  private renderDiagnostics(diagnostics: LeanMessage[]) {
+    markDiagnostics(this.cell, diagnostics);
+    for (const d of diagnostics) {
+      const label = ['', 'Error', 'Warning', 'Info', 'Hint'][d.severity];
+      const message = element('div', 'lean-diagnostic');
+      message.dataset.severity = String(d.severity);
+      message.append(
+        element('span', 'lean-location', `${label} · ${d.line}:${d.column}`),
+        element('pre', '', d.message)
+      );
+      this.body.append(message);
     }
   }
 }

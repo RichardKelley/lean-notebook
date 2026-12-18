@@ -2,7 +2,8 @@
 
 Open [Lean.ipynb](Lean.ipynb) for a short exercise with definitions, evaluation and proofs.
 The **Lean 4 (proof cells)** kernel checks Lean code. A separate JupyterLab extension adds
-Unicode input, syntax highlighting, indentation and an inline view of the goals at the cursor.
+Unicode input, Lean completions, syntax highlighting, indentation and an inline view of
+the goals at the cursor.
 
 ## Start
 
@@ -54,6 +55,27 @@ default. Custom translations use keys without the leader. For example,
 The current Lean imports determine which symbols are valid in a proof. For example, `\nat`
 produces ℕ, but the bundled example uses `Nat` because it does not import Mathlib.
 
+## Complete names and tactics
+
+Type `#check Nat.su` in a **Code** cell to see suggestions such as `sub` and `succ`.
+Use **↑** and **↓** to select one, **Tab** or **Enter** to insert it, and **Escape** to
+dismiss the menu. **Ctrl+Space** requests suggestions at the cursor. **Ctrl+Enter** and
+**Shift+Enter** run the cell as written, even with the menu open.
+
+In a **Proof** cell, try typing `exa` after `by` and accept `exact`. Then type `hgr`
+to complete the local hypothesis in this example.
+
+```lean
+example (hgreen : True) : True := by
+  exact hgreen
+```
+
+Proof suggestions use the current draft. Automatic suggestions in **Code** cells look
+up just the name in the context of earlier successful runs, including their imports.
+Use **Ctrl+Space** for local names or tactics inside a Code cell. This asks Lean to
+check the whole draft and can run commands with side effects such as `#eval`.
+Completion never adds a declaration to later cells or advances the execution count.
+
 ## Work on a proof
 
 1. Choose **Proof** from the toolbar's cell-type dropdown. Click inside the editor or
@@ -69,11 +91,16 @@ Each run shows the usual Jupyter output or error. Editing the proof or moving th
 brings back the **Live** preview. It follows the cursor without incrementing the execution
 count or changing what later cells can use.
 
+When you finish a branch, the **Live** preview shows any remaining goals. For example,
+after `· exact h.2` in `swapAnd`, the panel shows **1 goal remaining** with target `⊢ P`.
+If you run the cell with that goal still open, Lean reports an error.
+
 Lean underlines errors in red and warnings in gold. Hover over an underline to read the
-message. A small triangle marks a missing expression at the end of a cell. Proof cells
-update as you edit. In a **Code** cell, run the cell to see diagnostics. Editing clears
-the old marks immediately. For a proof that uses `sorry`, Lean typically marks the
-declaration name.
+message. A small triangle marks a missing expression at the end of a cell. Editing clears
+the old marks immediately. In a **Proof** cell, goals update as you type. Live errors
+and warnings wait for a 750 ms pause and for the completion menu to close. Running a
+**Proof** or **Code** cell shows diagnostics immediately. For a proof that uses `sorry`,
+Lean typically marks the declaration name.
 
 Long proofs scroll inside the editor so the live goals stay visible below it. The editor
 grows to about 55% of the notebook pane's height. Scroll within the goal panel to review
@@ -113,8 +140,9 @@ cell-relative diagnostic ranges from live inspections and execution replies. Hov
 uses the existing message without asking Lean to run again.
 
 - `make test` runs the real Lean and Jupyter tests, including the example notebook.
-- `make test-frontend` type-checks the extension and tests switching between live previews and Jupyter output.
-  It also checks every entry in the installed Lean abbreviation table. Run `make setup` first.
+- `make test-frontend` type-checks the extension and tests completions, diagnostics,
+  live previews and Jupyter output. It also checks every entry in the installed Lean
+  abbreviation table. Run `make setup` first.
 - `make build` type-checks and rebuilds the installed extension after frontend edits.
   Refresh JupyterLab to load the new bundle. Use `make setup` after dependency changes.
 - Restart the kernel after Python edits. To verify the local installation, use

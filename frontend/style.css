@@ -125,6 +125,49 @@
   text-underline-offset: 3px;
 }
 
+.cm-tooltip.cm-tooltip-autocomplete.lean-completions {
+  border: 1px solid var(--jp-border-color2);
+  border-radius: 4px;
+  box-shadow: var(--jp-elevation-z4);
+  overflow: hidden;
+  color: var(--jp-ui-font-color1);
+  background: var(--jp-layout-color1);
+}
+
+.cm-tooltip.cm-tooltip-autocomplete.lean-completions > ul {
+  font: var(--jp-code-font-size)/1.5 var(--jp-code-font-family);
+  max-height: min(15em, 38vh);
+  max-width: min(62ch, 85vw);
+}
+
+.cm-tooltip.cm-tooltip-autocomplete.lean-completions > ul > li {
+  display: flex;
+  align-items: center;
+  gap: 1.5em;
+  padding: 4px 9px;
+}
+
+.lean-completions .cm-completionLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lean-completions .cm-completionMatchedText {
+  font-weight: bold;
+  text-decoration: none;
+}
+
+.lean-completions .cm-completionDetail {
+  margin-left: auto;
+  font: var(--jp-ui-font-size0) var(--jp-ui-font-family);
+  opacity: 0.78;
+}
+
+.cm-tooltip.lean-completions > ul > li[aria-selected] {
+  background: var(--jp-brand-color1);
+  color: white;
+}
+
 .lean-symbol-hint {
   padding: 4px 8px;
   max-width: 36em;

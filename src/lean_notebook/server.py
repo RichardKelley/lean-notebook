@@ -112,21 +112,27 @@ class LeanServer:
         self._request("textDocument/waitForDiagnostics", doc)
         self._source = source
 
-    def check(self, source: str, position: dict | None):
+    def _query(self, source: str, method: str, position: dict | None):
         try:
             if self._process is None or self._process.poll() is not None:
                 self._start()
             self._update(source)
-            goal = None
             if position is not None:
-                goal = self._request("$/lean/plainGoal", {
+                return self._request(method, {
                     "textDocument": {"uri": self.uri}, "position": position,
                 })
-            return self._diagnostics, goal["goals"] if goal else None
         except (ServerError, OSError, KeyboardInterrupt):
             # The next check rebuilds the document from committed cells.
             self.close()
             raise
+
+    def check(self, source: str, position: dict | None):
+        goal = self._query(source, "$/lean/plainGoal", position)
+        return self._diagnostics, goal["goals"] if goal else None
+
+    def complete(self, source: str, position: dict) -> list[dict]:
+        result = self._query(source, "textDocument/completion", position)
+        return result.get("items", []) if isinstance(result, dict) else result or []
 
     def close(self):
         # An interrupted check and Jupyter's control thread can both call close.

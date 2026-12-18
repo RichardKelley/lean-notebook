@@ -35,19 +35,24 @@ function fixture(t, mode = 'run') {
   t.after(() => cell.dispose());
   let code = 'example : True := by trivial';
   let cursor = code.length;
-  cell.editor = { getCursorPosition: () => cursor, getOffsetAt: pos => pos, hasFocus: () => true };
+  const editor = {
+    state: EditorState.create({ doc: code }),
+    dispatch(...specs) { this.state = this.state.update(...specs).state; }
+  };
+  cell.editor = { editor, getCursorPosition: () => cursor, getOffsetAt: pos => pos, hasFocus: () => true };
   cell.model = {
     id: 'proof', selections: { changed: new Signal({}) },
     sharedModel: { changed: new Signal({}), getSource: () => code }
   };
   const view = new ProofView(panel, cell, mode);
   return {
-    kernel, view, cell, panel, output,
+    kernel, view, cell, panel, output, editor,
     move(pos = cursor) {
       cursor = pos;
       cell.model.selections.changed.emit();
     },
     edit(source) {
+      editor.dispatch({ changes: { from: 0, to: code.length, insert: source } });
       code = source;
       cursor = code.length;
       cell.model.sharedModel.changed.emit({ sourceChange: true });
@@ -142,12 +147,95 @@ test('a proof edited during execution previews the new source after the run', as
   assert.ok(outputVisible());
   assert.equal(kernel.requestInspect.mock.callCount(), 0);
   kernel.requestInspect.mock.mockImplementation(async () =>
-    reply(null, [{ severity: 1, line: 1, column: 20, message: 'unsolved goals' }]));
+    reply(null, [{ severity: 1, line: 1, column: 19, message: 'unsolved goals\n⊢ True' }]));
   view.executionFinished();
   await wait(200);
   assert.equal(kernel.requestInspect.mock.calls[0].arguments[0].code, 'example : True := by');
   assert.equal(view.node.querySelector('.lean-status').textContent, 'Live');
-  assert.match(view.node.textContent, /unsolved goals/);
+  assert.equal(view.node.querySelector('.lean-goal').textContent, '⊢ True');
+  assert.equal(view.node.dataset.state, 'open');
+});
+
+test('a finished bullet shows the remaining branch without marking the proof as an error', async t => {
+  const { kernel, view, editor, edit, move } = fixture(t, 'preview');
+  const code = 'theorem swapAnd (P Q : Prop) (h : P ∧ Q) : Q ∧ P := by\n  constructor\n  · exact h.2';
+  const right = 'case right\nP Q : Prop\nh : P ∧ Q\n⊢ P';
+  const unsolved = {
+    severity: 1, line: 1, column: 53, endLine: 3, endColumn: 14,
+    unsolvedGoals: true, message: 'unsolved goals\n' + right
+  };
+  kernel.requestInspect.mock.mockImplementationOnce(async () => reply([], [unsolved]));
+  edit(code);
+  await wait(250);
+  assert.equal(view.node.querySelector('.lean-title').textContent, '1 goal remaining');
+  assert.equal(view.node.querySelector('.lean-goal').textContent, right);
+  await wait(600);
+  assert.equal(view.node.dataset.state, 'open');
+  assert.equal(view.node.querySelector('.lean-diagnostic'), null);
+  assert.equal(diagnosticCount(editor.state), 0);
+
+  const left = 'case left\nP Q : Prop\nh : P ∧ Q\n⊢ Q';
+  kernel.requestInspect.mock.mockImplementationOnce(async () => reply([left, right], [unsolved]));
+  move(code.indexOf('\n  ·'));
+  await wait(200);
+  assert.equal(view.node.querySelector('.lean-title').textContent, '2 goals at cursor');
+  assert.deepEqual(Array.from(view.node.querySelectorAll('.lean-goal'), g => g.textContent), [left, right]);
+  assert.equal(diagnosticCount(editor.state), 0);
+});
+
+test('remaining goals stay visible alongside an independent error', async t => {
+  const { kernel, view, editor } = fixture(t, 'preview');
+  kernel.requestInspect.mock.mockImplementation(async () => reply([], [
+    { severity: 1, unsolvedGoals: true, message: 'unsolved goals\ncase left\n⊢ A\n\ncase right\n⊢ B' },
+    { severity: 1, unsolvedGoals: false, line: 1, column: 22, endLine: 1, endColumn: 29,
+      message: 'Type mismatch' }
+  ]));
+  view.preview();
+  await wait(200);
+  assert.equal(view.node.querySelector('.lean-title').textContent, '2 goals remaining');
+  assert.equal(view.node.querySelectorAll('.lean-target').length, 2);
+  assert.equal(view.node.querySelector('.lean-diagnostic pre').textContent, 'Type mismatch');
+  assert.equal(view.node.dataset.state, 'error');
+  assert.equal(diagnosticCount(editor.state), 1);
+});
+
+test('goals arrive before a partial tactic is marked, and each edit restarts the pause', async t => {
+  const { kernel, view, editor, edit } = fixture(t, 'preview');
+  const unsolved = {
+    severity: 1, line: 1, column: 19, endLine: 1, endColumn: 21, message: 'unsolved goals\n⊢ True'
+  };
+  const unknown = {
+    severity: 1, line: 2, column: 3, endLine: 2, endColumn: 5, message: 'unknown tactic'
+  };
+  kernel.requestInspect.mock.mockImplementation(async () => reply(['⊢ True'], [unsolved, unknown]));
+  edit('example : True := by\n  tr');
+  await wait(450);
+  assert.equal(view.node.querySelector('.lean-goal').textContent, '⊢ True');
+  assert.equal(diagnosticCount(editor.state), 0);
+  assert.notEqual(view.node.dataset.state, 'error');
+  edit('example : True := by\n  trr');
+  await wait(450);
+  assert.equal(diagnosticCount(editor.state), 0);
+  assert.equal(view.node.querySelector('.lean-diagnostic'), null);
+  await wait(400);
+  assert.equal(diagnosticCount(editor.state), 1);
+  assert.equal(view.node.querySelector('.lean-diagnostic pre').textContent, unknown.message);
+  assert.equal(view.node.dataset.state, 'error');
+  assert.equal(kernel.requestInspect.mock.callCount(), 2);
+});
+
+test('finishing a tactic before the pause cancels its error', async t => {
+  const { kernel, view, editor, edit } = fixture(t, 'preview');
+  kernel.requestInspect.mock.mockImplementationOnce(async () => reply(['⊢ True'], [{
+    severity: 1, line: 2, column: 3, endLine: 2, endColumn: 6, message: 'unknown tactic'
+  }]));
+  edit('example : True := by\n  tri');
+  await wait(250);
+  edit('example : True := by\n  trivial');
+  await wait(650);
+  assert.equal(view.node.querySelector('.lean-title').textContent, 'No goals');
+  assert.equal(view.node.querySelector('.lean-diagnostic'), null);
+  assert.equal(diagnosticCount(editor.state), 0);
 });
 
 test('a late preview cannot replace a rerun’s error output', async t => {
@@ -170,11 +258,7 @@ test('a late preview cannot replace a rerun’s error output', async t => {
 });
 
 test('a context change closes an affected preview without running the proof', async t => {
-  const { cell, view, kernel, move, outputVisible } = fixture(t);
-  const editor = cell.editor.editor = {
-    state: EditorState.create({ doc: cell.model.sharedModel.getSource() }),
-    dispatch(...specs) { this.state = this.state.update(...specs).state; }
-  };
+  const { editor, view, kernel, move, outputVisible } = fixture(t);
   const message = 'Type mismatch\n  expected True';
   kernel.requestInspect.mock.mockImplementation(async () => reply(null, [{
     severity: 1, line: 1, column: 22, endLine: 1, endColumn: 29, message

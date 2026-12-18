@@ -11,6 +11,7 @@ export interface LeanMessage {
   endLine: number;
   endColumn: number;
   severity: number;
+  unsolvedGoals?: boolean;
   message: string;
 }
 

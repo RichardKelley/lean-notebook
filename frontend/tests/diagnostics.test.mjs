@@ -7,7 +7,9 @@ for (const name of ['window', 'document', 'Window', 'MutationObserver', 'HTMLEle
   globalThis[name] = window[name];
 }
 const { activateHover, EditorView } = await import('@codemirror/view');
+const { closeCompletion, startCompletion } = await import('@codemirror/autocomplete');
 const { setDiagnostics } = await import('@codemirror/lint');
+const { afterCompletion, configureCompletions } = await import('../lib/completion.js');
 const { markDiagnostics, markExecution } = await import('../lib/diagnostics.js');
 
 function fixture(t, doc) {
@@ -20,6 +22,27 @@ function fixture(t, doc) {
   };
   return { view, cell };
 }
+
+test('pending completions hold diagnostics until dismissal and discard them on edits', async t => {
+  const { view, cell } = fixture(t, 'exa');
+  cell.model.getMetadata = () => true;
+  const panel = { sessionContext: { session: { kernel: { name: 'lean_proof' } } } };
+  configureCompletions(view, panel, cell);
+  const show = t.mock.fn();
+  startCompletion(view);
+  afterCompletion(cell, show);
+  assert.equal(show.mock.callCount(), 0);
+  closeCompletion(view);
+  await Promise.resolve();
+  assert.equal(show.mock.callCount(), 1);
+
+  startCompletion(view);
+  afterCompletion(cell, show);
+  view.dispatch({ changes: { from: 3, insert: 'ct' } });
+  closeCompletion(view);
+  await Promise.resolve();
+  assert.equal(show.mock.callCount(), 1);
+});
 
 test('an execution error after Unicode text has a precise underline and safe hover text', async t => {
   const code = 'def y := ("𝔸", missing)';

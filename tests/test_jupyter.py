@@ -72,6 +72,57 @@ def kernel_request(kernel_client):
     return request
 
 
+def test_completions_use_the_cell_context_without_executing_drafts(kernel_request):
+    def complete(code, cell="proof", cursor=None, **extra):
+        reply = kernel_request(
+            "complete", cell=cell, code=code, cursor_pos=len(code) if cursor is None else cursor,
+            lean_cell_id=cell, **extra,
+        )["content"]
+        assert reply["status"] == "ok"
+        return reply
+
+    def run(cell, code):
+        return kernel_request("execute", cell=cell, code=code)["content"]
+
+    assert run("imports", "import Std")["status"] == "ok"
+    assert run("before", "def notebookNumber := 42")["status"] == "ok"
+    assert run("proof", "theorem originalProof : True := by trivial")["status"] == "ok"
+    assert run("after", "def laterNumber := 43")["status"] == "ok"
+    assert complete("#check Std.HashM")["matches"][0] == "HashMap"
+    assert complete("#check notebookNum")["matches"] == ["notebookNumber"]
+    assert complete("#check originalPro")["matches"] == []
+    assert complete("#check laterNum")["matches"] == []
+
+    draft = "theorem draftProof (𝔸 : Prop) (hgreen : 𝔸) : 𝔸 := by\n  "
+    assert complete(draft + "exa")["matches"][0] == "exact"
+    local = complete(draft + "exact hgr")
+    assert local["matches"][0] == "hgreen"
+    assert local["metadata"]["leanKinds"][0] == "local"
+    assert "draftProof" in complete(draft + "exact hgreen\n#check draftPro")["matches"]
+    assert complete("#check noSuchIdentifierXYZ")["matches"] == []
+    assert complete("#check draftPro", "fresh")["matches"] == []
+    check = run("check", "#check originalProof\n#check laterNumber")
+    assert check["status"] == "ok" and check["execution_count"] == 5
+
+
+def test_completion_ranges_after_unicode_and_automatic_code_cell_requests(kernel_request, tmp_path):
+    code = "example (𝔸 : Nat) : Nat := Nat.suZZ 𝔸"
+    cursor = code.index("ZZ")
+    reply = kernel_request("complete", code=code, cursor_pos=cursor)["content"]
+    assert "succ" in reply["matches"]
+    start, end = reply["cursor_start"], reply["cursor_end"]
+    assert code[:start] + "succ" + code[end:] == code.replace("suZZ", "succ")
+
+    marker = tmp_path / "side-effect"
+    code = f'#eval IO.FS.writeFile "{marker}" "ran"\n#check List.ma'
+    reply = kernel_request("complete", cell="plain", code=code, cursor_pos=len(code),
+                           lean_cell_id="plain", lean_names_only=True)["content"]
+    assert reply["matches"][0] == "map"
+    assert reply["cursor_start"] == len(code) - 2
+    assert reply["cursor_end"] == len(code)
+    assert not marker.exists()
+
+
 def test_proof_runs_produce_standard_notebook_outputs(kernel_client, kernel_request):
     def execute(code):
         reply = kernel_request("execute", code=code)
@@ -117,6 +168,19 @@ def test_diagnostics_in_preview_and_execution_replies(kernel_request):
     fixed = draft.replace("sorry", "trivial")
     assert preview(kernel_request, fixed)["messages"] == []
     assert "leanDiagnostics" not in kernel_request("execute", code=fixed)["metadata"]
+
+
+def test_completed_branch_distinguishes_remaining_goals_from_tactic_errors(kernel_request):
+    code = "example (P Q : Prop) (h : P ∧ Q) : Q ∧ P := by\n  constructor\n  · exact h.2"
+    result = preview(kernel_request, code)
+    assert result["goals"] == []
+    remaining, = result["messages"]
+    assert remaining["unsolvedGoals"] and remaining["message"].endswith("⊢ P")
+    assert kernel_request("execute", code=code)["content"]["status"] == "error"
+
+    wrong = preview(kernel_request, code.replace("h.2", "h.1"))
+    assert any(m["severity"] == 1 and not m["unsolvedGoals"] for m in wrong["messages"])
+    assert preview(kernel_request, code + "\n  · exact h.1")["messages"] == []
 
 
 def test_preview_before_first_run_does_not_define_theorem_or_count_as_execution(kernel_request):

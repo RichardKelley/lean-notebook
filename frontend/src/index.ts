@@ -1,3 +1,4 @@
+import { closeCompletion } from '@codemirror/autocomplete';
 import type { JupyterFrontEnd, JupyterFrontEndPlugin } from '@jupyterlab/application';
 import { ICommandPalette, IToolbarWidgetRegistry } from '@jupyterlab/apputils';
 import { CodeCell, type Cell } from '@jupyterlab/cells';
@@ -7,8 +8,9 @@ import { ISettingRegistry } from '@jupyterlab/settingregistry';
 import { ITranslator } from '@jupyterlab/translation';
 
 import { isProof, registerCellTypes } from './celltype.js';
+import { configureCompletions, registerCompletionKeys } from './completion.js';
 import { markDiagnostics, markExecution } from './diagnostics.js';
-import { registerInput } from './input.js';
+import { editorFor, registerInput } from './input.js';
 import { registerLean } from './language.js';
 import { ProofView, watchEditorEntry } from './proof.js';
 
@@ -60,9 +62,20 @@ function setup(panel: NotebookPanel, commands: JupyterFrontEnd['commands'], upda
       };
       if (!watched.has(cell)) {
         watched.add(cell);
+        const configure = () => {
+          const view = editorFor(cell);
+          if (view) configureCompletions(view, panel, cell);
+        };
+        // Off-screen cells may not have an editor until they first render.
+        void cell.ready.then(() => {
+          if (cell.isDisposed || panel.isDisposed) return;
+          sessionContext.kernelChanged.connect(configure, cell);
+          configure();
+        });
         cell.model.metadataChanged.connect((_, change) => {
           if (change.key === 'leanProof') {
             markDiagnostics(cell);
+            configure();
             sync();
             updateType();
           }
@@ -78,7 +91,11 @@ function setup(panel: NotebookPanel, commands: JupyterFrontEnd['commands'], upda
   const reset = () => {
     live.forEach(view => view.dispose());
     for (const cell of notebook.widgets) {
-      if (cell instanceof CodeCell) markDiagnostics(cell);
+      if (cell instanceof CodeCell) {
+        const view = editorFor(cell);
+        if (view && enabled()) closeCompletion(view);
+        markDiagnostics(cell);
+      }
     }
     syncCells();
   };
@@ -108,6 +125,8 @@ function setup(panel: NotebookPanel, commands: JupyterFrontEnd['commands'], upda
   // but do not request a preview just because the cell executed.
   NotebookActions.executionScheduled.connect((_, { notebook: target, cell }) => {
     if (target !== notebook || !enabled() || !(cell instanceof CodeCell)) return;
+    const editor = editorFor(cell);
+    if (editor) closeCompletion(editor);
     markDiagnostics(cell);
     if (!isProof(cell)) return;
     live.get(cell)?.dispose();
@@ -141,6 +160,7 @@ const plugin: JupyterFrontEndPlugin<void> = {
            extensions: IEditorExtensionRegistry, palette: ICommandPalette,
            settings: ISettingRegistry, toolbars: IToolbarWidgetRegistry, translator: ITranslator) {
     registerLean(languages);
+    registerCompletionKeys(app.commands, () => editorFor(tracker.activeCell));
     const cellTypes = registerCellTypes(toolbars, translator);
     const setupInput = registerInput(app, tracker, languages, extensions, palette, settings.load(plugin.id));
     const setupPanel = (panel: NotebookPanel) => {

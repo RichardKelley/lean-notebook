@@ -66,6 +66,24 @@ class LeanKernel(Kernel):
             self.send_response(self.iopub_socket, "stream", {"name": "stdout", "text": text + "\n"})
         return {**reply, "status": "ok", "payload": [], "user_expressions": {}}
 
+    async def do_complete(self, code, cursor_pos):
+        parent = self.get_parent()
+        content = parent["content"]
+        cell_id = content.get("lean_cell_id") or parent["metadata"].get("cellId")
+        try:
+            start, end, items = self.lean.complete(
+                code, cell_id, cursor_pos,
+                names_only=not cell_id or content.get("lean_names_only", False),
+            )
+        except (ServerError, OSError, KeyboardInterrupt):
+            # An interrupted completion shouldn't turn into a cell error.
+            start = end = cursor_pos
+            items = {}
+        return {
+            "status": "ok", "matches": list(items), "cursor_start": start, "cursor_end": end,
+            "metadata": {"leanKinds": list(items.values())},
+        }
+
     async def do_inspect(self, code, cursor_pos, detail_level=0, omit_sections=()):
         # Only explicit live proof requests should elaborate edits. A generic
         # tooltip request must not evaluate arbitrary unexecuted notebook code.
