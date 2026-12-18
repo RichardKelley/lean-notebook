@@ -28,7 +28,7 @@ class LeanCellTypeSwitcher extends CellTypeSwitcher {
     // Keep the standard translated choices, accessibility attributes and keyboard handling.
     const options = Children.map(select.props.children, child => {
       if (isValidElement<{ value: string }>(child) && child.props.value === 'code') {
-        return [child, createElement('option', { key: 'proof', value: 'proof' }, 'Proof cell')];
+        return [child, createElement('option', { key: 'proof', value: 'proof' }, 'Proof')];
       }
       return child;
     });

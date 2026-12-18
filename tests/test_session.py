@@ -23,6 +23,23 @@ def test_execution_and_cell_local_output(lean):
     assert "d" not in lean.cells
 
 
+def test_diagnostic_ranges_are_cell_local_utf16_and_include_multiline_tactics(lean):
+    lean.check("-- preceding cell\ndef x := 1", "a")
+    unknown = lean.check('def y := ("𝔸", missing)', "b").messages[0]
+    assert (unknown["line"], unknown["column"], unknown["endLine"], unknown["endColumn"]) == (
+        1, 17, 1, 24
+    )
+    code = "example : False := by\n  exact\n    True.intro"
+    mismatch = lean.check(code, "b", preview=True, cursor=len(code)).messages[0]
+    assert (mismatch["line"], mismatch["column"]) == (2, 3)
+    assert (mismatch["endLine"], mismatch["endColumn"]) == (3, 15)
+
+    # Lean can point past the synthetic newline at the end of the document.
+    eof = lean.check("def y :=", "b").messages[0]
+    assert (eof["line"], eof["column"]) == (1, 9)
+    assert (eof["endLine"], eof["endColumn"]) == (1, 9)
+
+
 def test_editing_a_theorem_is_transactional(lean):
     start = "theorem reflTest (n : Nat) : n = n := by"
     done = start + "\n  rfl"

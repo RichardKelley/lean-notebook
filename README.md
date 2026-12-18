@@ -56,15 +56,24 @@ produces ℕ, but the bundled example uses `Nat` because it does not import Math
 
 ## Work on a proof
 
-1. Choose **Proof cell** from the toolbar's cell-type dropdown. This marks the cell without
-   running it. Type `example (n : Nat) : n = n := by` in the cell.
-2. Press **Ctrl + Enter** to run the proof and keep editing in place.
-   This also works when the cell is selected in command mode.
-3. Press Enter after `by` and type `rfl`. The panel changes from `⊢ n = n` to **No goals**.
+1. Choose **Proof** from the toolbar's cell-type dropdown. Click inside the editor or
+   press **Enter** with the cell selected to start the **Live** preview.
+2. Type `example (n : Nat) : n = n := by`. Lean shows the goal `⊢ n = n` before you run the cell.
+3. Press Enter after `by` and type `rfl`. The **Live** preview changes from `⊢ n = n` to **No goals**.
    Move the cursor back to the end of `by` to see the earlier goal.
-4. Press **Ctrl + Enter** again to apply your edits and stay in the cell. Use **Shift + Enter**
+4. Press **Ctrl + Enter** to run the proof and stay in the cell. Use **Shift + Enter**
    or the toolbar's **Run** button to execute and advance to the next cell. JupyterLab
    creates a new cell when you reach the end of the notebook.
+
+Each run shows the usual Jupyter output or error. Editing the proof or moving the cursor
+brings back the **Live** preview. It follows the cursor without incrementing the execution
+count or changing what later cells can use.
+
+Lean underlines errors in red and warnings in gold. Hover over an underline to read the
+message. A small triangle marks a missing expression at the end of a cell. Proof cells
+update as you edit. In a **Code** cell, run the cell to see diagnostics. Editing clears
+the old marks immediately. For a proof that uses `sorry`, Lean typically marks the
+declaration name.
 
 Long proofs scroll inside the editor so the live goals stay visible below it. The editor
 grows to about 55% of the notebook pane's height. Scroll within the goal panel to review
@@ -73,11 +82,11 @@ earlier hypotheses or additional goals. Short proofs use only the space they nee
 Choose **Code** to turn off proof mode and keep the source and last execution output.
 In a regular code cell, **Ctrl + Enter** runs the cell in place without changing its type.
 
-A proof cell is a normal Jupyter code cell with `"leanProof": true` in its metadata. Clearing
-the output or restarting the kernel stops live checking until the next run.
-Opening a saved notebook leaves checking off until you run the cell. The panel shows a live
-preview. The notebook stores the output from the last explicit execution. After reopening,
-rerun the cells needed to restore the Lean context.
+A proof cell is a normal Jupyter code cell with `"leanProof": true` in its metadata.
+Opening the notebook or selecting a cell in command mode leaves the preview off.
+After clearing output or restarting the kernel, click in the proof or press **Enter**
+to preview it again. Rerun any earlier definitions it needs after a restart.
+The notebook stores the output from the last explicit execution.
 
 ## Execution model
 
@@ -86,11 +95,12 @@ rerun the cells needed to restore the Lean context.
 - In JupyterLab, rerunning a cell replaces its previous declaration. A failed run preserves
   the last working version. Live edits do not change what later cells can use.
 - Successfully changing a previously executed cell invalidates the cells executed after it.
-  Deleting one does the same when JupyterLab next reports the deletion. Rerun the later cells.
+  Deleting one does the same when JupyterLab next reports the deletion. Affected live previews
+  close. Rerun those cells to restore their declarations.
   After reordering or inserting cells, **Restart Kernel and Run All Cells** establishes the new order.
 - Lean accepts `sorry` with a warning. Check warnings before treating a proof as finished.
-- Use trusted code. Lean elaboration can run code, including tactics and `#eval` with IO.
-  Live checks can repeat side effects. Keep effectful commands out of proof cells.
+- Preview only code you trust. Clicking into a proof can run Lean tactics and `#eval`
+  with IO. Live checks can repeat side effects. Keep effectful commands out of proof cells.
 
 ## Development
 
@@ -98,11 +108,13 @@ rerun the cells needed to restore the Lean context.
 The extension in `frontend/src` listens for JupyterLab execution, edit and cursor events.
 It sends a debounced Jupyter inspection request with the cell ID. The kernel waits for Lean's
 diagnostics and queries `$/lean/plainGoal` at the cursor. These inspections leave Jupyter's
-execution count unchanged. The extension discards stale responses.
+execution count unchanged. The extension discards stale responses. CodeMirror displays
+cell-relative diagnostic ranges from live inspections and execution replies. Hovering
+uses the existing message without asking Lean to run again.
 
 - `make test` runs the real Lean and Jupyter tests, including the example notebook.
-- `make test-frontend` type-checks the extension and tests Unicode editing against every
-  entry in the installed Lean abbreviation table. Run `make setup` first.
+- `make test-frontend` type-checks the extension and tests switching between live previews and Jupyter output.
+  It also checks every entry in the installed Lean abbreviation table. Run `make setup` first.
 - `make build` type-checks and rebuilds the installed extension after frontend edits.
   Refresh JupyterLab to load the new bundle. Use `make setup` after dependency changes.
 - Restart the kernel after Python edits. To verify the local installation, use

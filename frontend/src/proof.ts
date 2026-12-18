@@ -1,18 +1,13 @@
+import type { JupyterFrontEnd } from '@jupyterlab/application';
 import type { CodeCell } from '@jupyterlab/cells';
 import type { NotebookPanel } from '@jupyterlab/notebook';
 import { PanelLayout, Widget } from '@lumino/widgets';
 
-interface Diagnostic {
-  line: number;
-  column: number;
-  severity: number;
-  message: string;
-}
+import { type LeanMessage, markDiagnostics } from './diagnostics.js';
 
 interface Proof {
   goals: string[] | null;
-  messages: Diagnostic[];
-  committed: boolean;
+  messages: LeanMessage[];
 }
 
 function element(tag: string, className: string, text = '') {
@@ -22,38 +17,86 @@ function element(tag: string, className: string, text = '') {
   return node;
 }
 
+// A notebook can restore focus on load and after running a cell. Neither is
+// an invitation to elaborate Lean code. Wait for an editor interaction.
+export function watchEditorEntry(
+  panel: NotebookPanel, commands: JupyterFrontEnd['commands'], onEntry: () => void
+) {
+  const notebook = panel.content;
+  const enter = (event?: Event) => {
+    const cell = notebook.activeCell;
+    if (notebook.mode !== 'edit' || !cell?.editor?.hasFocus()) return;
+    if (event && (!event.isTrusted || !(event.target instanceof Node) ||
+        !cell.editorWidget?.node.contains(event.target))) return;
+    onEntry();
+  };
+  notebook.node.addEventListener('click', enter, true);
+  // The editor can still have focus after clearing output.
+  notebook.node.addEventListener('beforeinput', enter, true);
+  commands.commandExecuted.connect((_, { id }) => {
+    if (id === 'notebook:enter-edit-mode') enter();
+  }, panel);
+  panel.disposed.connect(() => {
+    notebook.node.removeEventListener('click', enter, true);
+    notebook.node.removeEventListener('beforeinput', enter, true);
+  });
+}
+
 /** Transient UI. Keep the notebook's saved output at its last explicit run. */
 export class ProofView extends Widget {
   private readonly heading = element('strong', 'lean-title');
-  private readonly status = element('span', 'lean-status');
   private readonly body = element('div', 'lean-body');
   private readonly resize = new ResizeObserver(() => this.revealProof());
   private timer?: number;
   private revision = 0;
+  private executing: boolean;
+  private cursor: number;
   private pending = false;
   private checking = false;
 
-  constructor(private panel: NotebookPanel, private cell: CodeCell) {
+  constructor(private panel: NotebookPanel, private cell: CodeCell, mode: 'preview' | 'run' = 'run') {
     super();
+    this.executing = mode === 'run';
+    this.hide();
+    this.cursor = this.cursorOffset();
     this.addClass('lean-proof');
     this.heading.setAttribute('aria-live', 'polite');
     const header = element('div', 'lean-header');
-    header.append(this.heading, this.status);
+    header.append(this.heading, element('span', 'lean-status', 'Live'));
     this.node.append(header, this.body);
     const layout = cell.layout as PanelLayout;
     layout.insertWidget(layout.widgets.length - 1, this);
-    cell.addClass('lean-live');
-    this.resize.observe(cell.node);
     cell.node.addEventListener('focusin', this.revealProof);
     cell.model.sharedModel.changed.connect(this.onChange, this);
-    cell.model.selections.changed.connect(this.refresh, this);
-    this.refresh();
+    cell.model.selections.changed.connect(() => {
+      // CodeMirror also publishes the same selection when focus returns.
+      if (this.cursorOffset() !== this.cursor) this.refresh();
+    }, this);
+    panel.sessionContext.session?.kernel?.anyMessage.connect((_, { msg }) => {
+      if (msg.header.msg_type !== 'execute_reply') return;
+      const removed = msg.metadata.leanInvalidated;
+      if (Array.isArray(removed) && removed.includes(cell.model.id)) {
+        this.cancelCheck();
+        markDiagnostics(cell);
+        this.hide();
+        this.resize.disconnect();
+        this.cell.removeClass('lean-live');
+      }
+    }, this);
+  }
+
+  preview() {
+    if (!this.executing && this.isHidden) this.refresh();
+  }
+
+  executionFinished() {
+    this.executing = false;
+    if (this.pending) this.refresh();
   }
 
   dispose() {
     if (!this.isDisposed) {
-      this.revision++;
-      window.clearTimeout(this.timer);
+      this.cancelCheck();
       this.resize.disconnect();
       this.cell.node.removeEventListener('focusin', this.revealProof);
       this.cell.removeClass('lean-live');
@@ -65,7 +108,7 @@ export class ProofView extends Widget {
   // An asynchronous reply after Shift+Enter must never scroll us back.
   private revealProof = () => {
     const notebook = this.panel.content;
-    if (notebook.activeCell !== this.cell || !this.cell.editor?.hasFocus()) return;
+    if (this.isHidden || notebook.activeCell !== this.cell || !this.cell.editor?.hasFocus()) return;
     const cell = this.cell.node.getBoundingClientRect();
     const viewport = notebook.outerNode.getBoundingClientRect();
     if (cell.top >= viewport.bottom || cell.bottom <= viewport.top || cell.height > viewport.height) {
@@ -82,11 +125,31 @@ export class ProofView extends Widget {
     }
   }
 
-  refresh() {
+  private cancelCheck() {
     this.revision++;
     this.pending = false;
     window.clearTimeout(this.timer);
-    this.status.textContent = 'Checking…';
+  }
+
+  private cursorOffset() {
+    const editor = this.cell.editor;
+    return editor ? editor.getOffsetAt(editor.getCursorPosition()) : 0;
+  }
+
+  private refresh() {
+    this.cancelCheck();
+    this.cursor = this.cursorOffset();
+    if (this.executing) {
+      this.pending = true;
+      return;
+    }
+    if (this.isHidden) {
+      this.heading.textContent = 'Checking…';
+      this.body.replaceChildren();
+      this.cell.addClass('lean-live');
+      this.show();
+      this.resize.observe(this.cell.node);
+    }
     this.timer = window.setTimeout(() => {
       this.pending = true;
       void this.check();
@@ -104,10 +167,7 @@ export class ProofView extends Widget {
     const revision = this.revision;
     try {
       const code = this.cell.model.sharedModel.getSource();
-      const editor = this.cell.editor;
-      const pos = editor?.getCursorPosition();
-      const index = editor && pos ? editor.getOffsetAt(pos) : 0;
-      const cursor = index === 0 && !editor?.hasFocus() ? code.length : index;
+      const cursor = this.cursor === 0 && !this.cell.editor?.hasFocus() ? code.length : this.cursor;
       const request = {
         code,
         cursor_pos: Array.from(code.slice(0, cursor)).length,
@@ -127,9 +187,9 @@ export class ProofView extends Widget {
       this.renderProof(result);
     } catch (error) {
       if (revision === this.revision) {
+        markDiagnostics(this.cell);
         this.node.dataset.state = 'error';
         this.heading.textContent = 'Check failed';
-        this.status.textContent = '';
         this.body.textContent = String(error);
       }
     } finally {
@@ -140,23 +200,21 @@ export class ProofView extends Widget {
     }
   }
 
-  private renderProof({ goals, messages, committed }: Proof) {
+  private renderProof({ goals, messages }: Proof) {
+    markDiagnostics(this.cell, messages);
     const previousGoal = this.body.querySelector('.lean-goal')?.textContent;
     const previousScroll = this.body.scrollTop;
     this.body.replaceChildren();
-    const failed = messages.some(m => m.severity === 1);
     const diagnostics = messages.filter(m =>
       !goals?.length || !m.message.startsWith('unsolved goals\n')
     );
     const hasError = diagnostics.some(m => m.severity === 1);
     const warning = diagnostics.some(m => m.severity === 2);
-    this.node.dataset.state = hasError ? 'error' : failed || warning ? 'open' : 'ok';
+    const open = diagnostics.length < messages.length || warning;
+    this.node.dataset.state = hasError ? 'error' : open ? 'open' : 'ok';
     this.heading.textContent = goals?.length
       ? `${goals.length} goal${goals.length === 1 ? '' : 's'} at cursor`
       : hasError ? 'Lean error' : warning ? 'Check warnings' : goals ? 'No goals' : 'No tactic at cursor';
-    this.status.textContent = committed && !this.cell.model.isDirty
-      ? 'Live · Executed'
-      : failed ? 'Live · Draft' : 'Live · Ctrl + Enter to apply · Shift + Enter to apply and advance';
     for (const goal of goals ?? []) {
       const pre = element('pre', 'lean-goal');
       const target = goal.search(/^⊢/m);

@@ -1,4 +1,4 @@
-import type { JupyterFrontEndPlugin } from '@jupyterlab/application';
+import type { JupyterFrontEnd, JupyterFrontEndPlugin } from '@jupyterlab/application';
 import { ICommandPalette, IToolbarWidgetRegistry } from '@jupyterlab/apputils';
 import { CodeCell, type Cell } from '@jupyterlab/cells';
 import { IEditorExtensionRegistry, IEditorLanguageRegistry } from '@jupyterlab/codemirror';
@@ -7,9 +7,10 @@ import { ISettingRegistry } from '@jupyterlab/settingregistry';
 import { ITranslator } from '@jupyterlab/translation';
 
 import { isProof, registerCellTypes } from './celltype.js';
+import { markDiagnostics, markExecution } from './diagnostics.js';
 import { registerInput } from './input.js';
 import { registerLean } from './language.js';
-import { ProofView } from './proof.js';
+import { ProofView, watchEditorEntry } from './proof.js';
 
 function proofTarget(panel: NotebookPanel) {
   const { activeCell, selectedCells } = panel.content;
@@ -27,7 +28,7 @@ function focusEditor(cell: CodeCell) {
   }
 }
 
-function setup(panel: NotebookPanel, updateType: () => void) {
+function setup(panel: NotebookPanel, commands: JupyterFrontEnd['commands'], updateType: () => void) {
   const { content: notebook, sessionContext } = panel;
   const live = new Map<CodeCell, ProofView>();
   const enabled = () => sessionContext.session?.kernel?.name === 'lean_proof';
@@ -61,6 +62,7 @@ function setup(panel: NotebookPanel, updateType: () => void) {
         watched.add(cell);
         cell.model.metadataChanged.connect((_, change) => {
           if (change.key === 'leanProof') {
+            markDiagnostics(cell);
             sync();
             updateType();
           }
@@ -75,6 +77,9 @@ function setup(panel: NotebookPanel, updateType: () => void) {
   }
   const reset = () => {
     live.forEach(view => view.dispose());
+    for (const cell of notebook.widgets) {
+      if (cell instanceof CodeCell) markDiagnostics(cell);
+    }
     syncCells();
   };
   sessionContext.kernelChanged.connect(reset, panel);
@@ -83,34 +88,45 @@ function setup(panel: NotebookPanel, updateType: () => void) {
       reset();
     }
   }, panel);
-  notebook.activeCellChanged.connect((_, cell) => {
-    update();
-    if (cell instanceof CodeCell) {
-      live.get(cell)?.refresh();
-    }
-  }, panel);
+  notebook.activeCellChanged.connect(update, panel);
   notebook.selectionChanged.connect(update, panel);
   panel.context.model.cells.changed.connect(syncCells, panel);
   syncCells();
 
-  // Do not start evaluating code merely because a file contains saved proof metadata.
+  function createView(cell: CodeCell, mode: 'preview' | 'run') {
+    const view = new ProofView(panel, cell, mode);
+    live.set(cell, view);
+    view.disposed.connect(() => live.delete(cell));
+    return view;
+  }
+  watchEditorEntry(panel, commands, () => {
+    const cell = proofTarget(panel);
+    if (cell) (live.get(cell) ?? createView(cell, 'preview')).preview();
+  });
+
+  // Restore native output before each run. Watch for edits during the run,
+  // but do not request a preview just because the cell executed.
+  NotebookActions.executionScheduled.connect((_, { notebook: target, cell }) => {
+    if (target !== notebook || !enabled() || !(cell instanceof CodeCell)) return;
+    markDiagnostics(cell);
+    if (!isProof(cell)) return;
+    live.get(cell)?.dispose();
+    createView(cell, 'run');
+  }, panel);
   NotebookActions.executed.connect((_, event) => {
     const { cell, success, error } = event;
-    if (event.notebook !== notebook || !enabled() || !isProof(cell) ||
-        (!success && error?.errorName !== 'LeanError')) {
-      return;
-    }
-    const current = live.get(cell);
-    if (current) {
-      current.refresh();
+    if (event.notebook !== notebook || !enabled() || !(cell instanceof CodeCell)) return;
+    const view = live.get(cell);
+    if (success || error?.errorName === 'LeanError') {
+      void markExecution(cell);
+      view?.executionFinished();
     } else {
-      const view = new ProofView(panel, cell);
-      live.set(cell, view);
-      view.disposed.connect(() => live.delete(cell));
+      view?.dispose();
     }
   }, panel);
   NotebookActions.outputCleared.connect((_, event) => {
     if (event.notebook === notebook && event.cell instanceof CodeCell) {
+      markDiagnostics(event.cell);
       live.get(event.cell)?.dispose();
     }
   }, panel);
@@ -128,7 +144,7 @@ const plugin: JupyterFrontEndPlugin<void> = {
     const cellTypes = registerCellTypes(toolbars, translator);
     const setupInput = registerInput(app, tracker, languages, extensions, palette, settings.load(plugin.id));
     const setupPanel = (panel: NotebookPanel) => {
-      setup(panel, () => cellTypes.get(panel)?.update());
+      setup(panel, app.commands, () => cellTypes.get(panel)?.update());
       setupInput(panel);
     };
     tracker.widgetAdded.connect((_, panel) => setupPanel(panel));

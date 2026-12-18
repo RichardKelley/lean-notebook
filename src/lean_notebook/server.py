@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import subprocess
-from threading import Thread
+from threading import RLock, Thread
 from time import monotonic
 from typing import BinaryIO
 
@@ -35,6 +35,7 @@ class LeanServer:
     def __init__(self):
         self.uri = (Path.cwd() / "Notebook.lean").as_uri()
         self._process = None
+        self._write_lock = RLock()
         self._request_id = 0
 
     def _start(self):
@@ -43,6 +44,9 @@ class LeanServer:
                 ["lean", "--server", "-Dserver.reportDelayMs=0"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
+                # Jupyter interrupts the kernel's process group before shutdown.
+                # Let the kernel close Lean and its worker together over LSP.
+                start_new_session=os.name == "posix",
             )
         except FileNotFoundError as exc:
             raise ServerError("Install Lean 4 and put lean on PATH, then restart JupyterLab.") from exc
@@ -60,9 +64,12 @@ class LeanServer:
 
     def _send(self, **message):
         body = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False).encode()
-        stream = self._process.stdin
-        stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
-        stream.flush()
+        with self._write_lock:
+            if self._process is None:
+                raise ServerError("Lean server closed.")
+            stream = self._process.stdin
+            stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+            stream.flush()
 
     def _request(self, method, params):
         self._request_id += 1
@@ -122,8 +129,11 @@ class LeanServer:
             raise
 
     def close(self):
-        process = self._process
-        if process is not None:
+        # An interrupted check and Jupyter's control thread can both call close.
+        with self._write_lock:
+            process = self._process
+            if process is None:
+                return
             try:
                 self._send(method="shutdown", id=self._request_id + 1, params=None)
                 self._send(method="exit", params=None)

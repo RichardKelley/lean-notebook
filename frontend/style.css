@@ -50,7 +50,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   padding: 6px 10px;
   background: color-mix(in srgb, var(--lean-state) 7%, var(--jp-layout-color0));
 }
@@ -84,6 +85,39 @@
 
 .lean-diagnostic[data-severity="1"] .lean-location {
   color: var(--jp-error-color1);
+}
+
+.cm-editor .lean-lint.cm-lintRange {
+  background-image: none;
+  text-decoration: underline wavy #d32f2f 1.3px;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 2px;
+}
+
+.cm-editor .lean-lint.cm-lintRange-warning {
+  text-decoration-color: #b88700;
+}
+
+[data-jp-theme-light="false"] .lean-lint.cm-lintRange-error {
+  text-decoration-color: #ff7373;
+}
+
+[data-jp-theme-light="false"] .lean-lint.cm-lintRange-warning {
+  text-decoration-color: #ffda55;
+}
+
+.cm-tooltip-lint:has(.lean-lint-message) {
+  max-width: min(60ch, 80vw);
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font: var(--jp-code-font-size)/1.5 var(--jp-code-font-family);
+  color: var(--jp-ui-font-color1);
+}
+
+.cm-tooltip-lint .cm-diagnostic:has(.lean-lint-message) {
+  padding: 5px 9px;
+  border-left-width: 3px;
 }
 
 .lean-abbreviation {

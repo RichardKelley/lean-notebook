@@ -65,16 +65,30 @@ class Session:
                 "character": len(left.rsplit("\n", 1)[-1].encode("utf-16-le")) // 2,
             }
         diagnostics, goals = self.server.check(prefix + code + "\n", position)
+        last_line = code.count("\n")
+
+        def local(pos):
+            # LSP and CodeMirror both use UTF-16. Our displayed coordinates
+            # start at one and the final newline belongs to the virtual file.
+            line = pos["line"] - offset
+            if line > last_line:
+                tail = code.rsplit("\n", 1)[-1]
+                return last_line + 1, len(tail.encode("utf-16-le")) // 2 + 1
+            return line + 1, pos["character"] + 1
+
         messages = []
         for diagnostic in diagnostics:
-            start = diagnostic["range"]["start"]
-            if start["line"] < offset:
+            # Lean can abbreviate a multiline range to just its first line.
+            span = diagnostic.get("fullRange") or diagnostic["range"]
+            if span["start"]["line"] < offset:
                 if diagnostic["severity"] == 1:
                     raise ServerError("Error in an earlier cell. Run it again.\n" + diagnostic["message"])
                 continue
+            line, column = local(span["start"])
+            end_line, end_column = local(span["end"])
             messages.append({
-                "line": start["line"] - offset + 1,
-                "column": start["character"] + 1,
+                "line": line, "column": column,
+                "endLine": end_line, "endColumn": end_column,
                 "severity": diagnostic["severity"],
                 "message": diagnostic["message"].rstrip(),
             })
