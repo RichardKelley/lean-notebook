@@ -134,6 +134,23 @@ class LeanServer:
         result = self._query(source, "textDocument/completion", position)
         return result.get("items", []) if isinstance(result, dict) else result or []
 
+    def hover(self, source: str, position: dict, *, committed: bool) -> str | None:
+        # Never go through _query: starting Lean or changing the document
+        # would elaborate code (including #eval) just by moving the pointer.
+        if self._process is None or self._process.poll() is not None or self._source is None:
+            return None
+        # Earlier committed cells remain in the document, separated by a
+        # blank line. A draft must match the entire checked document.
+        if self._source != source and not (committed and self._source.startswith(source + "\n")):
+            return None
+        result = self._request("textDocument/hover", {
+            "textDocument": {"uri": self.uri}, "position": position,
+        })
+        if not result:
+            return None
+        contents = result["contents"]
+        return contents.get("value") if isinstance(contents, dict) else contents
+
     def close(self):
         # An interrupted check and Jupyter's control thread can both call close.
         with self._write_lock:

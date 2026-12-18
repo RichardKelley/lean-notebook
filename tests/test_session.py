@@ -88,6 +88,23 @@ def test_recover_after_server_exit(lean):
     assert lean.check("#eval answer", "b").text() == "42"
 
 
+def test_hover_never_starts_restarts_or_switches_documents(lean, monkeypatch):
+    code = "example (h : True) : True := by exact h"
+    cursor = code.index("h :")
+    assert lean.hover(code, "draft", cursor) is None
+    assert lean.server._process is None
+    lean.check(code, "draft", preview=True, cursor=len(code))
+    assert "h : True" in lean.hover(code, "draft", cursor)
+    assert lean.cells == {}
+    longer = code + "\n\n#check Nat"
+    lean.check(longer, "draft", preview=True)
+    monkeypatch.setattr(lean.server, "_update", lambda _: pytest.fail("hover changed the document"))
+    assert lean.hover(code, "draft", cursor) is None
+    lean.server.close()
+    assert lean.hover(longer, "draft", cursor) is None
+    assert lean.server._process is None
+
+
 def test_deleting_a_cell_discards_dependent_context(lean):
     lean.check("def a := 1", "a")
     lean.check("def b := a + 1", "b")

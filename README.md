@@ -76,6 +76,18 @@ Use **Ctrl+Space** for local names or tactics inside a Code cell. This asks Lean
 check the whole draft and can run commands with side effects such as `#eval`.
 Completion never adds a declaration to later cells or advances the execution count.
 
+## Inspect types and documentation
+
+Pause over a name in **Code** or **Proof** to see its Lean type and any available
+documentation. In the sample notebook, run the definition of `twice` and the cell
+below it, then hover over `twice` in `#eval twice 21`. In the live `swapAnd` proof,
+hover over `h` in `h.2` to see `h : P ∧ Q`. Hover over `2` to inspect `And.right`.
+
+Hover reads the document Lean has already checked. It never starts a proof preview,
+runs a cell or rebuilds context. If the current version is unavailable, run the
+**Code** cell or click into the **Proof** editor to update its preview. After a kernel
+restart, rerun the earlier definitions you need.
+
 ## Indent Lean code
 
 In **Code** and **Proof** cells, **Enter** adds two spaces after `by`, `do`, `where`,
@@ -146,11 +158,12 @@ The extension in `frontend/src` listens for JupyterLab execution, edit and curso
 It sends a debounced Jupyter inspection request with the cell ID. The kernel waits for Lean's
 diagnostics and queries `$/lean/plainGoal` at the cursor. These inspections leave Jupyter's
 execution count unchanged. The extension discards stale responses. CodeMirror displays
-cell-relative diagnostic ranges from live inspections and execution replies. Hovering
-uses the existing message without asking Lean to run again.
+cell-relative diagnostic ranges from live inspections and execution replies. Diagnostic
+tooltips use the existing messages. Type tooltips send a separate inspection request
+with `lean_hover_id` and query `textDocument/hover` only on matching source.
 
 - `make test` runs the real Lean and Jupyter tests, including the example notebook.
-- `make test-frontend` type-checks the extension and tests indentation, completions, diagnostics,
+- `make test-frontend` type-checks the extension and tests indentation, completions, hover, diagnostics,
   live previews and Jupyter output. It also checks every entry in the installed Lean
   abbreviation table. Run `make setup` first.
 - `make build` type-checks and rebuilds the installed extension after frontend edits.

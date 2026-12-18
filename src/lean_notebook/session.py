@@ -74,6 +74,15 @@ class Session:
         before = self._before(key)
         return before, "".join(source + "\n\n" for source in before.values())
 
+    def hover(self, code: str, cell_id: str, cursor: int) -> str | None:
+        if not 0 <= cursor < len(code):
+            return None
+        _, prefix = self._context(cell_id)
+        return self.server.hover(
+            prefix + code + "\n", _position(code, cursor, prefix.count("\n")),
+            committed=self.cells.get(cell_id) == code,
+        )
+
     def complete(self, code: str, cell_id: str | None, cursor: int, *,
                  names_only=False) -> tuple[int, int, dict[str, str]]:
         _, prefix = self._context(cell_id)

@@ -136,6 +136,68 @@
   border-left-width: 3px;
 }
 
+.cm-tooltip.cm-tooltip-hover:has(.lean-hover) {
+  border: 1px solid var(--jp-border-color2);
+  border-radius: 4px;
+  box-shadow: var(--jp-elevation-z4);
+  background: var(--jp-layout-color0);
+  overflow: hidden;
+}
+
+.lean-hover {
+  max-width: min(58ch, 75vw);
+  max-height: min(22em, 38vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--jp-ui-font-color1);
+  font: var(--jp-ui-font-size1)/1.5 var(--jp-ui-font-family);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.lean-hover > * {
+  padding: 7px 11px;
+}
+
+.lean-hover > * + * {
+  border-top: 1px solid var(--jp-border-color3);
+}
+
+.lean-hover pre,
+.lean-hover code {
+  font: var(--jp-code-font-size)/1.5 var(--jp-code-font-family);
+  white-space: pre-wrap;
+  margin: 0;
+}
+
+.lean-hover-type,
+.lean-hover-docs code,
+.lean-hover-docs pre {
+  background: var(--jp-layout-color1);
+}
+
+.lean-hover-docs :is(p, ul, ol, blockquote) {
+  margin: 0 0 0.6em;
+}
+
+.lean-hover-docs :last-child {
+  margin-bottom: 0;
+}
+
+.lean-hover-docs code {
+  border-radius: 3px;
+  padding: 1px 3px;
+}
+
+.lean-hover-docs pre {
+  padding: 5px 8px;
+}
+
+.lean-hover-import {
+  color: var(--jp-ui-font-color2);
+  font-size: var(--jp-ui-font-size0);
+}
+
 .lean-abbreviation {
   text-decoration: underline;
   text-underline-offset: 3px;

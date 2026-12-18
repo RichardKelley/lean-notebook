@@ -149,6 +149,44 @@ def preview(request, code, cursor=None):
     return reply["content"]["data"]["application/vnd.lean.proof+json"]
 
 
+def test_hover_reads_checked_types_and_docs_without_executing_code(kernel_request, tmp_path):
+    def hover(code, word, cell="proof"):
+        reply = kernel_request("inspect", code=code, cursor_pos=code.index(word),
+                               lean_hover_id=cell)["content"]
+        assert reply["status"] == "ok"
+        if not reply["found"]:
+            assert reply["data"] == {}
+            return None
+        return reply["data"]["text/markdown"]
+
+    marker = tmp_path / "runs"
+    action = f'#eval IO.FS.writeFile "{marker}" "ran"'
+    assert hover(action, "writeFile", "code") is None
+    assert not marker.exists()
+
+    declaration = action + "\n/-- Double a natural number. -/\ndef twice (n : Nat) := n + n"
+    first = kernel_request("execute", cell="code", code=declaration)["content"]
+    assert first["status"] == "ok" and first["execution_count"] == 1
+    assert marker.read_text() == "ran"
+    marker.unlink()
+    proof = "example (𝔸 : Nat) (h : 𝔸 = 1) : twice 𝔸 = 2 := by\n  exact congrArg twice (h)"
+    assert hover(proof, "h :") is None
+    assert not marker.exists()
+    assert preview(kernel_request, proof)["goals"] == []
+    marker.unlink(missing_ok=True)
+    assert "h : 𝔸 = 1" in hover(proof, "h :")
+    assert "h : 𝔸 = 1" in hover(proof, "h)")
+    twice = hover(proof, "twice")
+    assert "twice (n : Nat) : Nat" in twice and "Double a natural number." in twice
+    assert "twice (n : Nat) : Nat" in hover(declaration, "twice", "code")
+    assert hover(proof + "\n" + action, "h :") is None
+    assert hover(declaration + "\n" + action, "twice", "code") is None
+    assert not marker.exists()
+    assert "h : 𝔸 = 1" in hover(proof, "h :")
+    final = kernel_request("execute", cell="after", code="#check twice")["content"]
+    assert final["status"] == "ok" and final["execution_count"] == 2
+
+
 def test_diagnostics_in_preview_and_execution_replies(kernel_request):
     kernel_request("execute", cell="before", code="def answer := 42")
     bad = kernel_request("execute", cell="code", code="#check missing")

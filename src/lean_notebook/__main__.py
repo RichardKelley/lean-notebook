@@ -85,9 +85,19 @@ class LeanKernel(Kernel):
         }
 
     async def do_inspect(self, code, cursor_pos, detail_level=0, omit_sections=()):
+        content = self.get_parent()["content"]
+        hover_id = content.get("lean_hover_id")
+        if hover_id:
+            try:
+                text = self.lean.hover(code, hover_id, cursor_pos)
+            except (ServerError, OSError, KeyboardInterrupt):
+                text = None
+            return {"status": "ok", "found": bool(text), "metadata": {},
+                    "data": {"text/markdown": text} if text else {}}
+
         # Only explicit live proof requests should elaborate edits. A generic
         # tooltip request must not evaluate arbitrary unexecuted notebook code.
-        cell_id = self.get_parent()["content"].get("lean_cell_id")
+        cell_id = content.get("lean_cell_id")
         if not cell_id:
             return {"status": "ok", "found": False, "data": {}, "metadata": {}}
 
