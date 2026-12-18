@@ -1,4 +1,4 @@
-.PHONY: setup kernel extension build lab test test-frontend
+.PHONY: setup kernel extension build lab test test-frontend test-e2e
 
 setup: kernel extension
 
@@ -23,3 +23,6 @@ test: kernel
 
 test-frontend:
 	npm --prefix frontend test
+
+test-e2e: build
+	npm --prefix frontend run test:e2e

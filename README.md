@@ -259,6 +259,7 @@ with `lean_hover_id` and query `textDocument/hover` only on matching source.
 - `make test-frontend` type-checks the extension and tests indentation, completions, hover, diagnostics,
   live previews and Jupyter output. It also checks every entry in the installed Lean
   abbreviation table. Run `make setup` first.
+- `make test-e2e` rebuilds the extension and runs the [JupyterLab browser tests](#jupyterlab-browser-tests).
 - `make build` type-checks and rebuilds the installed extension after frontend edits.
   Refresh JupyterLab to load the new bundle. Use `make setup` after dependency changes.
 - Restart the kernel after Python edits. To verify the local installation, use
@@ -266,3 +267,30 @@ with `lean_hover_id` and query `textDocument/hover` only on matching source.
 
 See the [JupyterLab notebook actions](https://jupyterlab.readthedocs.io/en/stable/api/classes/notebook.NotebookActions-1.html)
 and [Lean LSP extensions](https://lean-lang.org/doc/api/Lean/Data/Lsp/Extra.html) for the APIs used here.
+
+### JupyterLab browser tests
+
+After `make setup`, install Playwright's headless Chromium once and run the suite.
+
+```sh
+frontend/node_modules/.bin/playwright install --only-shell chromium
+make test-e2e
+```
+
+On Linux, add `--with-deps` to the install command if Chromium needs system libraries.
+The browser is only needed for these tests. Each test starts its own JupyterLab server
+on a loopback port with a temporary notebook directory, settings and runtime files.
+The suite uses a copy of `Lean.ipynb` and short exercise notebooks. You can leave
+your own JupyterLab session open.
+
+The [Playwright tests](frontend/e2e/notebook.spec.mjs) check editor focus, keyboard
+and toolbar execution, live goals, errors and corrections, theorem availability,
+clearing output, switching cell types, kernel restarts and Run All. They also observe
+kernel requests to detect unexpected checks and executions.
+
+To repeat a single scenario after a build, run
+`npm --prefix frontend run test:e2e -- --grep "Run All" --repeat-each=3`.
+On failure, look in `frontend/test-results/` for the screenshot, server log and
+`trace.zip`. Open a trace with `frontend/node_modules/.bin/playwright show-trace PATH_TO_TRACE_ZIP`.
+The [GitHub Actions workflow](.github/workflows/jupyterlab.yml) runs the suite on pull
+requests and pushes to `main`, and saves failures as the `jupyterlab-failures` artifact.

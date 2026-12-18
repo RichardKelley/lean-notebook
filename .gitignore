@@ -5,5 +5,7 @@ __pycache__/
 node_modules/
 frontend/lib/
 frontend/labextension/
+frontend/test-results/
+frontend/playwright-report/
 .jupyter/
 dist/
