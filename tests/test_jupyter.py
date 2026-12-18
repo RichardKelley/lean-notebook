@@ -119,9 +119,9 @@ def test_busy_proofs_skip_old_drafts_and_preserve_execution_order(kernel_client,
 @pytest.fixture
 def kernel_request(kernel_client):
     # JupyterLab forwards cell metadata on execution. NotebookClient omits it.
-    def request(kind, *, cell="proof", **content):
+    def request(kind, *, cell="proof", metadata=None, **content):
         msg = kernel_client.session.msg(kind + "_request", content, metadata={
-            "cellId": cell, "leanProof": cell == "proof",
+            "cellId": cell, "leanProof": cell == "proof", **(metadata or {}),
         })
         kernel_client.shell_channel.send(msg)
         reply = kernel_client.get_shell_msg(timeout=20)
@@ -150,7 +150,7 @@ def test_completions_use_the_cell_context_without_executing_drafts(kernel_reques
     assert complete("#check Std.HashM")["matches"][0] == "HashMap"
     assert complete("#check notebookNum")["matches"] == ["notebookNumber"]
     assert complete("#check originalPro")["matches"] == []
-    assert complete("#check laterNum")["matches"] == []
+    assert complete("#check laterNum")["matches"] == ["laterNumber"]
 
     draft = "theorem draftProof (𝔸 : Prop) (hgreen : 𝔸) : 𝔸 := by\n  "
     assert complete(draft + "exa")["matches"][0] == "exact"
@@ -206,6 +206,42 @@ def preview(request, code, cursor=None):
     reply = request("inspect", code=code, cursor_pos=len(code) if cursor is None else cursor,
                     lean_cell_id="proof")
     return reply["content"]["data"]["application/vnd.lean.proof+json"]
+
+
+def test_inserted_helper_and_failed_edit_in_a_moved_proof(kernel_request):
+    original = "theorem result_ok : True := by trivial"
+    revised = "theorem result_ok : answer = 42 := by rfl"
+
+    def run(cell, code, count, status="ok", **metadata):
+        reply = kernel_request("execute", cell=cell, code=code, metadata=metadata)
+        assert reply["content"]["status"] == status
+        assert reply["content"]["execution_count"] == count
+        return reply["metadata"]
+
+    run("proof", original, 1)
+    assert any(m["severity"] == 1 for m in preview(kernel_request, revised)["messages"])
+    run("helper", "def answer := 42", 2)
+    # A move keeps the same JupyterLab cell ID. The proof can now see
+    # the helper in both preview and execution, wherever it is displayed.
+    assert preview(kernel_request, revised) == {"messages": [], "goals": [], "committed": False}
+    run("use", "example : True := result_ok", 3)
+    run("proof", revised.replace("rfl", "trivialityTypo"), 4, "error")
+    run("use", "example : True := result_ok", 5)
+    assert run("proof", revised, 6)["leanInvalidated"] == ["use"]
+    run("use", "example : answer = 42 := result_ok", 7, deletedCells=["helper"])
+
+
+def test_run_all_uses_existing_kernel_state_in_display_order(kernel_request):
+    # A cold top-to-bottom run cannot read a definition below it.
+    read = "#eval answer"
+    define = "def answer := 42"
+    assert kernel_request("execute", cell="read", code=read)["content"]["status"] == "error"
+    assert kernel_request("execute", cell="def", code=define)["content"]["status"] == "ok"
+    # Running all cells now succeeds, including a second pass through the
+    # read cell after it already has a successful execution.
+    for _ in range(2):
+        for cell, code in [("read", read), ("def", define)]:
+            assert kernel_request("execute", cell=cell, code=code)["content"]["status"] == "ok"
 
 
 def test_explicit_evaluation_is_never_replayed_by_proof_or_completion(kernel_request, tmp_path):

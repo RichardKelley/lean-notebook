@@ -47,12 +47,6 @@ def evaluations(code: str) -> Evaluations:
     return result
 
 
-def _declarations(symbols):
-    for symbol in symbols:
-        yield symbol["range"]["start"]
-        yield from _declarations(symbol.get("children", []))
-
-
 def without_evaluations(code: str, effects: Evaluations, ranges: list[dict],
                         symbols: list[dict], offset: int) -> str:
     """Use Lean's parsed command regions, including multiline do blocks.
@@ -64,7 +58,8 @@ def without_evaluations(code: str, effects: Evaluations, ranges: list[dict],
     regions = {r["startLine"] - offset: r["endLine"] - offset for r in ranges
                if r.get("kind") == "region" and r["startLine"] >= offset}
     boundaries = [start for start, end in effects.comments if "\n" in code[start:end]]
-    for p in _declarations(symbols):
+    for symbol in symbols:
+        p = symbol["range"]["start"]
         line = p["line"] - offset
         if 0 <= line < len(starts) - 1:
             text = code[starts[line]:starts[line + 1]]

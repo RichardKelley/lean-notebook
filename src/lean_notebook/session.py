@@ -56,58 +56,131 @@ class Cell:
     context: str      # Text safe to replay with respect to explicit evaluations.
 
 
+def _prefix(cells: dict[str, Cell], stop: str | None = None) -> str:
+    parts = []
+    for key, cell in cells.items():
+        if key == stop:
+            break
+        if cell.context:
+            parts.append(cell.context + "\n\n")
+    return "".join(parts)
+
+
+def _line_owners(cells: dict[str, Cell]) -> list[str]:
+    return [key for key, cell in cells.items() if cell.context
+            for _ in range(cell.context.count("\n") + 2)]
+
+
+def _scope_limit(keys: list[str], index: int, owners: list[str], symbols: list[dict]) -> int:
+    # Lean reports both namespaces and sections as LSP Namespace symbols.
+    # Keep a rerun before the matching 'end'. An open scope ends at EOF.
+    limit = len(keys)
+    for symbol in symbols:
+        if symbol["kind"] != 3:
+            continue
+        span = symbol["range"]
+        first = keys.index(owners[span["start"]["line"]])
+        end = span["end"]["line"]
+        last = keys.index(owners[end]) if end < len(owners) else len(keys)
+        if first == index < last:
+            return index  # Moving the opening command would change every enclosed name.
+        if first < index <= last:
+            limit = min(limit, last)
+    return limit
+
+
+_HEADER = re.compile(r"^\s*(?:(?:public|meta)\s+)*(?:import|module|prelude)\b", re.MULTILINE)
+
+
 class Session:
     def __init__(self):
         self.server = LeanServer()
         self.cells: dict[str, Cell] = {}
+        self._view: tuple[str | None, dict[str, Cell]] = (None, self.cells)
 
     def committed(self, key: str, code: str) -> bool:
         return key in self.cells and self.cells[key].source == code
 
-    def discard_deleted(self, deleted: list[str]):
-        # A later entry may refer to a deleted declaration. Keep only the
-        # prefix that was elaborated in exactly the same environment.
-        if not deleted:
-            return
-        for key in self.cells:
-            if key in deleted:
-                self.cells = self._before(key)
+    def _without(self, key: str, cancel: Event | None) -> dict[str, Cell]:
+        # Never put the old theorem in its own proof. Later cells may depend
+        # on it, but independent helpers should still be in scope on a rerun.
+        keys = list(self.cells)
+        index = keys.index(key)
+        previous = self.cells[key].context
+        if _HEADER.search(previous):
+            # Imports must stay at the start of the Lean file.
+            return {k: self.cells[k] for k in keys[:index]}
+        if not any(self.cells[k].context for k in keys[index + 1:]):
+            return {k: cell for k, cell in self.cells.items() if k != key}
+
+        # Resolve uses in the working document. After a declaration is removed,
+        # Lean can silently reinterpret a missing name as an implicit parameter.
+        original = _prefix(self.cells)
+        owners = _line_owners(self.cells)
+        self.server.check(original, None, cancel)
+        symbols = self.server.symbols(cancel)
+        limit = _scope_limit(keys, index, owners, symbols)
+        later = set(keys[index + 1:limit])
+        invalid = {key}
+        while True:
+            # In source order, uses can themselves define names used later.
+            for symbol in symbols:
+                pos = symbol["selectionRange"]["start"]
+                if owners[pos["line"]] in invalid:
+                    uses = self.server.reference_lines(pos, cancel)
+                    invalid.update(owners[line] for line in uses if owners[line] in later)
+            kept = {k: self.cells[k] for k in keys[:limit] if k not in invalid}
+            if not previous or later.isdisjoint(kept):
                 break
 
-    def _before(self, key: str | None) -> dict[str, Cell]:
-        before = {}
-        for name, cell in self.cells.items():
-            if name == key:
+            # Notation and tactic dependencies may have no direct reference.
+            # Removing one failing cell can uncover another after error recovery.
+            diagnostics, _ = self.server.check(_prefix(kept), None, cancel)
+            remaining = _line_owners(kept)
+            failures = set()
+            for diagnostic in diagnostics:
+                if diagnostic["severity"] != 1:
+                    continue
+                line = (diagnostic.get("fullRange") or diagnostic["range"])["start"]["line"]
+                if line >= len(remaining) or remaining[line] not in later:
+                    raise ServerError("Error in an earlier cell. Run it again.\n" + diagnostic["message"])
+                failures.add(remaining[line])
+            if not failures:
                 break
-            before[name] = cell
-        return before
+            invalid.update(failures)
+            self.server.check(original, None, cancel)
+        return kept
 
-    def _context(self, key: str | None) -> tuple[dict[str, Cell], str]:
-        # A rerun replaces a cell at its original position. Never include the
-        # previous version of the theorem in its own proof context.
-        before = self._before(key)
-        return before, "".join(cell.context + "\n\n" for cell in before.values() if cell.context)
+    def _context(self, key: str | None, cancel: Event | None) -> tuple[dict[str, Cell], str]:
+        # Reuse the same selection for typing and cursor movements. A commit
+        # puts its own cell last, so its view still excludes exactly that cell.
+        active, before = self._view
+        if key != active:
+            before = self._without(key, cancel) if key in self.cells else self.cells
+            self._view = key, before
+        return before, _prefix(before)
 
     def hover(self, code: str, cell_id: str, cursor: int) -> str | None:
         if not 0 <= cursor < len(code):
             return None
-        _, prefix = self._context(cell_id)
+        # Read the layout already checked by Lean. Computing a new execution
+        # context here would elaborate code just by moving the pointer.
+        active, before = self._view
+        prefix = _prefix(before, cell_id)
+        # Evaluation placeholders preserve UTF-16 widths, not code point counts.
         position = _position(code, cursor, prefix.count("\n"))
-        committed = self.committed(cell_id, code)
-        if committed and (context := self.cells[cell_id].context) != code:
-            # The original evaluation is available just after execution.
-            # Later documents contain only the retained declaration lines.
-            if self.server.matches(prefix + code + "\n"):
-                return self.server.hover(prefix + code + "\n", position, committed=False)
-            line = code.count("\n", 0, cursor)
-            if not context or not context.split("\n")[line].strip():
+        if cell_id != active:
+            cell = before.get(cell_id)
+            if cell is None or cell.source != code:
                 return None
-            code = context
-        return self.server.hover(prefix + code + "\n", position, committed=committed)
+            line = code.count("\n", 0, cursor)
+            if not cell.context or not cell.context.split("\n")[line].strip():
+                return None
+            code = cell.context
+        return self.server.hover(prefix + code + "\n", position, committed=cell_id != active)
 
     def complete(self, code: str, cell_id: str | None, cursor: int, *,
                  names_only=False, cancel: Event | None = None) -> tuple[int, int, dict[str, str]]:
-        _, prefix = self._context(cell_id)
         # Lean returns unqualified labels for the final part of e.g. Nat.su.
         # Replace the rest of that identifier too when completing mid-word.
         token = re.search(r"[\w'!?.]*\Z", code[:cursor])[0]
@@ -122,6 +195,7 @@ class Session:
             code = "#check " + token
             cursor = len(code)
 
+        _, prefix = self._context(cell_id, cancel)
         position = _position(code, cursor, prefix.count("\n"))
         items = self.server.complete(prefix + code + "\n", position, cancel)
         matches = {}
@@ -150,7 +224,7 @@ class Session:
         if preview and effects.commands:
             return Result(None, [], f"{effects.commands[0][1]} runs only when you execute the cell.")
         key = cell_id or str(uuid4())
-        before, prefix = self._context(key)
+        before, prefix = self._context(key, cancel)
         offset = prefix.count("\n")
         position = _position(code, cursor, offset) if cursor is not None else None
         diagnostics, goals = self.server.check(prefix + code + "\n", position, cancel,

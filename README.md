@@ -71,7 +71,7 @@ example (hgreen : True) : True := by
 ```
 
 Proof suggestions use the current draft. Automatic suggestions in **Code** cells look
-up just the name in the context of earlier successful runs, including their imports.
+up just the name in the running kernel, including imports and definitions run below the cell.
 Use **Ctrl+Space** for local names or tactics inside a Code cell. This asks Lean to
 check the whole draft. Cells with explicit evaluation commands get name suggestions
 only, even with **Ctrl+Space**.
@@ -87,7 +87,7 @@ hover over `h` in `h.2` to see `h : P ∧ Q`. Hover over `2` to inspect `And.rig
 Hover reads the document Lean has already checked. It never starts a proof preview,
 runs a cell or rebuilds context. If the current version is unavailable, run the
 **Code** cell or click into the **Proof** editor to update its preview. After a kernel
-restart, rerun the earlier definitions you need.
+restart, rerun the definitions you need.
 
 ## Indent Lean code
 
@@ -140,7 +140,7 @@ In a regular code cell, **Ctrl + Enter** runs the cell in place without changing
 A proof cell is a normal Jupyter code cell with `"leanProof": true` in its metadata.
 Opening the notebook or selecting a cell in command mode leaves the preview off.
 After clearing output or restarting the kernel, click in the proof or press **Enter**
-to preview it again. Rerun any earlier definitions it needs after a restart.
+to preview it again. Rerun any definitions it needs after a restart.
 The notebook stores the output from the last explicit execution.
 
 ## Control automatic checking
@@ -169,15 +169,51 @@ reconstruction. Pausing cannot undo effects or stop work already sent to Lean.
 
 ## Execution model
 
-- Successful runs form one in-memory Lean file in execution order. Put imports first. The example
-  uses only the bundled Lean libraries. This project does not install Mathlib.
-- In JupyterLab, rerunning a cell replaces its previous declaration. A failed run preserves
-  the last working version. Live edits do not change what later cells can use.
-- Successfully changing a previously executed cell invalidates the cells executed after it.
-  Deleting one does the same when JupyterLab next reports the deletion. Affected live previews
-  close. Rerun those cells to restore their declarations.
-  After reordering or inserting cells, **Restart Kernel and Run All Cells** establishes the new order.
-- Lean accepts `sorry` with a warning. Check warnings before treating a proof as finished.
+**Lean follows Jupyter's execution order.** A cell can use successful runs from anywhere
+in the notebook. Inserting, moving, editing or deleting a cell leaves the running kernel
+alone. Use **Restart Kernel and Run All Cells** to check that the saved notebook works
+from top to bottom in a fresh kernel.
+
+| Action | What Lean sees | What changes |
+| --- | --- | --- |
+| Preview a proof or request completion | The current draft and the definitions available for a rerun | Other cells still see the last successful run. The execution count stays the same. |
+| Run a Code or Proof cell | The submitted code in the current kernel | Success publishes the declarations. An error keeps the previous version. Both runs count. |
+| Run All Cells | The current kernel, updated as cells run in display order | Each cell that runs has the same effects as an individual run. |
+
+Lean checks a rerun without the cell's old version, so a theorem cannot prove itself.
+The kernel sets aside cells that reference the old declarations or fail to check
+without them. If you successfully change the original cell, those cells lose their
+declarations and their live previews close. Rerun them to restore their declarations.
+Independent helpers remain available. An unchanged rerun preserves the other cells.
+
+Put imports in a separate first cell. Lean needs them at the start of its file, so
+changing the imports requires rerunning the following cells. If a `namespace` or
+`section` spans several cells, a rerun stays inside that scope. After changing a
+declaration there, rerun the matching `end` and subsequent cells.
+
+The example uses only the bundled Lean libraries. This project does not install
+Mathlib. Lean accepts `sorry` with a warning. Check warnings before treating a proof
+as finished.
+
+### Why execution order matters
+
+Try these steps in sequence. The last column shows how continuously checking the
+visible source from top to bottom would change the result.
+
+| Step | Jupyter execution order | Continuous top-to-bottom checking |
+| --- | --- | --- |
+| Put `#eval answer` above `def answer := 42`. Run the definition first, then the query. | The query prints `42`. | The definition is below the query, so `answer` is out of scope. |
+| Run `theorem result_ok : answer = 42 := by rfl` at the bottom. Insert `def helper := answer + 1` just above it. Change the theorem to `theorem result_ok : helper = 43 := by rfl`. | Run the helper, then return to the proof. The preview shows **No goals**. Run the proof to publish it. | The inserted helper becomes available as soon as it checks. |
+| Change `43` to `44` and run the theorem. | The run fails. In another cell, `example : helper = 43 := result_ok` still succeeds. | The current source has no valid proof of the previous statement. |
+| Restore `43`, move the theorem to the top and run it again. | The proof succeeds because the helper is still in memory. | The theorem comes before the helper and fails to check. |
+
+After the move, **Run All Cells** can still succeed. **Restart Kernel and Run All
+Cells** stops at the theorem because the helper hasn't run yet.
+
+An ordinary cell that uses `#eval` to append a line to a file writes once each time
+you run it, including during Run All. Rebuilding context for another proof skips that
+command. An execution error cannot undo IO that already happened. See
+[Control automatic checking](#control-automatic-checking) for the limits of this safeguard.
 
 ## Development
 

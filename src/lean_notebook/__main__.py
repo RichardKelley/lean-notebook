@@ -94,7 +94,7 @@ class LeanKernel(Kernel):
         diagnostics = reply_content.pop("_lean_diagnostics", None)
         if diagnostics:
             metadata["leanDiagnostics"] = diagnostics
-        # An earlier edit or deletion can drop later declarations. Notify their
+        # A changed declaration can invalidate dependent cells. Notify their
         # live panels without evaluating any more Lean code.
         before = metadata.pop("_lean_before", ())
         invalidated = [key for key in before if key not in self.lean.cells]
@@ -105,7 +105,8 @@ class LeanKernel(Kernel):
     async def do_execute(self, code, silent, store_history=True, user_expressions=None,
                          allow_stdin=False, *, cell_meta=None, cell_id=None):
         metadata = cell_meta or {}
-        self.lean.discard_deleted(metadata.get("deletedCells", []))
+        # JupyterLab's deletedCells describes editor changes. Only executing
+        # code or restarting the kernel changes the Lean environment.
         diagnostics = []
         try:
             cursor = len(code) if metadata.get("leanProof") else None

@@ -191,11 +191,81 @@ def test_hover_never_starts_restarts_or_switches_documents(lean, monkeypatch):
     assert lean.server._process is None
 
 
-def test_deleting_a_cell_discards_dependent_context(lean):
-    lean.check("def a := 1", "a")
-    lean.check("def b := a + 1", "b")
-    lean.check("def c := b + 1", "c")
-    lean.discard_deleted(["unexecuted", "b"])
-    assert list(lean.cells) == ["a"]
-    assert lean.check("#eval a", "test").text() == "1"
-    assert lean.check("#check c", "later").failed
+def test_rerun_omits_own_declaration_and_indirect_dependents(lean):
+    for key, code in [
+        ("a", "def a := 1"),
+        ("b", "def b := a + 1"),
+        ("helper", "-- independent\ndef helper := 7"),
+        ("c", "def c := b + 1"),
+    ]:
+        assert not lean.check(code, key).failed
+    for name in ("a", "b", "c"):
+        assert lean.check(f"def a := {name} + 1", "a", preview=True).failed
+    assert lean.check("def a := c + 1", "a").failed
+    assert lean.check("#eval c", "eval").text() == "3"
+    assert not lean.check("def a := helper + 1", "a").failed
+    assert "b" not in lean.cells and "c" not in lean.cells
+    assert lean.check("#eval a", "eval").text() == "8"
+
+
+@pytest.mark.parametrize("define, use", [
+    ("def x := 42", "x"),
+    ('notation "notebookNumber" => (42 : Nat)', "notebookNumber"),
+])
+def test_missing_constant_cannot_silently_become_an_implicit_parameter(lean, define, use):
+    assert not lean.check(define, "x").failed
+    assert not lean.check(f"def y := {use} + 1", "y").failed
+    assert not lean.check("theorem same : y = y := by rfl", "dependent").failed
+    assert not lean.check("theorem localX (x : Nat) : x = x := by rfl", "independent").failed
+    assert not lean.check(define.replace("42", "43"), "x").failed
+    assert lean.check("#check same", "query").failed
+    assert not lean.check("#check localX", "query").failed
+
+
+def test_rerun_uses_later_declarations_without_replaying_io(lean, tmp_path, monkeypatch):
+    counter = tmp_path / "counter"
+    first = "theorem test : True := by trivial"
+    assert not lean.check(first, "proof").failed
+    assert lean.check("#eval 0", "read").text() == "0"
+    mixed = f'#eval IO.FS.withFile "{counter}" .append fun h => h.putStrLn "tick"\ndef n := 42'
+    assert not lean.check(mixed, "mixed").failed
+    assert lean.check("#eval n", "read").text() == "42"
+
+    calls = []
+    check = lean.server.check
+
+    def track(source, *args, **kwargs):
+        calls.append(source)
+        return check(source, *args, **kwargs)
+
+    monkeypatch.setattr(lean.server, "check", track)
+    revised = "theorem test : n = 42 := by rfl"
+    assert lean.check(revised, "proof", preview=True, cursor=len(revised)).goals == []
+    assert "n : Nat" in lean.hover(revised, "proof", revised.index("n ="))
+    assert "n : Nat" in lean.hover(mixed, "mixed", mixed.index("n :="))
+    assert lean.hover(mixed, "mixed", mixed.index("IO")) is None
+    calls.clear()
+    lean.check(revised, "proof", preview=True, cursor=revised.index("by") + 2)
+    assert len(calls) == 1  # Moving the cursor reuses the checked context.
+    assert not lean.check(revised, "proof").failed
+    assert counter.read_text() == "tick\n"
+
+
+def test_warm_run_all_keeps_imports_at_the_start(lean):
+    for _ in range(2):
+        assert not lean.check("import Std", "imports").failed
+        assert not lean.check("def answer := 42", "def").failed
+        assert lean.check("#eval answer", "query").text() == "42"
+
+
+def test_warm_run_all_keeps_cells_inside_their_namespace(lean):
+    for _ in range(2):
+        assert not lean.check("namespace Demo", "start").failed
+        assert not lean.check("def answer := 42", "def").failed
+        assert lean.check("#eval answer", "read").text() == "42"
+        assert not lean.check("theorem ok : answer = 42 := by rfl", "proof").failed
+        assert not lean.check("end Demo", "end").failed
+        assert lean.check("#eval Demo.answer", "after").text() == "42"
+    assert not lean.check("def answer := 43", "def").failed
+    assert not lean.check("end Demo", "end").failed
+    assert lean.check("#eval Demo.answer", "after").text() == "43"

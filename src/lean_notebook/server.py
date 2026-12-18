@@ -159,19 +159,34 @@ class LeanServer:
         goal = self._query(source, "$/lean/plainGoal", position, cancel, rerun_from=rerun_from)
         return self._diagnostics, goal["goals"] if goal else None
 
+    def symbols(self, cancel: Event | None = None) -> list[dict]:
+        def walk(symbols):
+            for symbol in symbols:
+                yield symbol
+                yield from walk(symbol.get("children", []))
+
+        symbols = self._request("textDocument/documentSymbol", {
+            "textDocument": {"uri": self.uri},
+        }, cancel) or []
+        return list(walk(symbols))
+
+    def reference_lines(self, position: dict, cancel: Event | None) -> set[int]:
+        # Highlights resolve uses of this exact declaration in the current
+        # document, including qualified names and excluding shadowing locals.
+        highlights = self._request("textDocument/documentHighlight", {
+            "textDocument": {"uri": self.uri}, "position": position,
+        }, cancel)
+        return {h["range"]["start"]["line"] for h in highlights or []}
+
     def command_ranges(self) -> tuple[list[dict], list[dict]]:
         # Lean reports the first and last source line of each multiline
         # command. This reads the checked syntax without elaborating it again.
         params = {"textDocument": {"uri": self.uri}}
-        return (self._request("textDocument/foldingRange", params),
-                self._request("textDocument/documentSymbol", params))
+        return self._request("textDocument/foldingRange", params), self.symbols()
 
     def complete(self, source: str, position: dict, cancel: Event | None = None) -> list[dict]:
         result = self._query(source, "textDocument/completion", position, cancel)
         return result.get("items", []) if isinstance(result, dict) else result or []
-
-    def matches(self, source: str) -> bool:
-        return self._process is not None and self._checked and self._source == source
 
     def hover(self, source: str, position: dict, *, committed: bool) -> str | None:
         # Never go through _query: starting Lean or changing the document
