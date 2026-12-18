@@ -6,7 +6,7 @@ import nbformat
 from nbclient import NotebookClient
 import pytest
 
-from lean_notebook.install import KERNEL
+KERNEL = "lean_proof"
 
 
 def test_sample_notebook():
