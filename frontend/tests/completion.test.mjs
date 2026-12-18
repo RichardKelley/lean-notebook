@@ -65,6 +65,21 @@ test('Code asks for names automatically and the full context only on explicit in
   assert.deepEqual(kernel.requestComplete.mock.calls.map(c => c.arguments[0].lean_names_only), [true, false]);
 });
 
+test('pausing prevents both automatic and explicit completion and discards late results', async t => {
+  for (const proof of [true, false]) {
+    const { kernel, panel, query } = fixture(t, '#check Nat.su', 13, proof);
+    const pending = Promise.withResolvers();
+    kernel.requestComplete.mock.mockImplementationOnce(() => pending.promise);
+    const before = query();
+    panel.content.model = { getMetadata: key => key === 'leanLiveCheckingPaused' };
+    pending.resolve(response(['succ'], 11, 13));
+    assert.equal(await before, null);
+    assert.equal(await query(), null);
+    assert.equal(await query(true), null);
+    assert.equal(kernel.requestComplete.mock.callCount(), 1);
+  }
+});
+
 test('ignore stale responses after moving, typing, losing focus or replacing the kernel', async t => {
   for (const change of ['move', 'type', 'blur', 'kernel']) {
     const { view, kernel, panel, query } = fixture(t, '#check Nat.su');

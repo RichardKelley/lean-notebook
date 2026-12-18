@@ -8,6 +8,7 @@ import { ISettingRegistry } from '@jupyterlab/settingregistry';
 import { ITranslator } from '@jupyterlab/translation';
 
 import { isProof, registerCellTypes } from './celltype.js';
+import { pauseKey, registerChecking } from './checking.js';
 import { configureCompletions, registerCompletionKeys } from './completion.js';
 import { markDiagnostics, markExecution } from './diagnostics.js';
 import { configureHover } from './hover.js';
@@ -118,6 +119,17 @@ function setup(
   notebook.activeCellChanged.connect(update, panel);
   notebook.selectionChanged.connect(update, panel);
   panel.context.model.cells.changed.connect(syncCells, panel);
+  panel.context.model.metadataChanged.connect((_, change) => {
+    if (change.key === pauseKey && enabled()) {
+      // Drop pending work, restore saved outputs and wait for the next
+      // interaction. Resuming mustn't start checking every open proof.
+      live.forEach(view => view.dispose());
+      for (const cell of notebook.widgets) {
+        const editor = editorFor(cell);
+        if (editor && cell instanceof CodeCell) closeCompletion(editor);
+      }
+    }
+  }, panel);
   syncCells();
 
   function createView(cell: CodeCell, mode: 'preview' | 'run') {
@@ -170,6 +182,7 @@ const plugin: JupyterFrontEndPlugin<void> = {
            extensions: IEditorExtensionRegistry, palette: ICommandPalette,
            settings: ISettingRegistry, toolbars: IToolbarWidgetRegistry, translator: ITranslator) {
     registerLean(languages);
+    registerChecking(app, tracker, palette);
     registerCompletionKeys(app.commands, () => editorFor(tracker.activeCell));
     const cellTypes = registerCellTypes(toolbars, translator);
     const setupInput = registerInput(app, tracker, languages, extensions, palette, settings.load(plugin.id));

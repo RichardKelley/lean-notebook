@@ -171,8 +171,10 @@ class LeanKernel(Kernel):
             data = {
                 "goals": result.goals,
                 "messages": result.messages,
-                "committed": self.lean.cells.get(cell_id) == code,
+                "committed": self.lean.committed(cell_id, code),
             }
+            if result.manual:
+                data["manual"] = result.manual
         except Superseded:
             return {"status": "ok", "found": False, "data": {}, "metadata": {}}
         except (ServerError, OSError, KeyboardInterrupt) as exc:

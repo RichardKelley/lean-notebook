@@ -3,6 +3,7 @@ import type { CodeCell } from '@jupyterlab/cells';
 import type { NotebookPanel } from '@jupyterlab/notebook';
 import { PanelLayout, Widget } from '@lumino/widgets';
 
+import { checkingPaused } from './checking.js';
 import { afterCompletion } from './completion.js';
 import { type LeanMessage, markDiagnostics } from './diagnostics.js';
 
@@ -209,6 +210,10 @@ export class ProofView extends Widget {
       this.pending = true;
       return;
     }
+    if (checkingPaused(this.panel)) {
+      this.manual('Live checking paused for this notebook.');
+      return;
+    }
     if (this.isHidden) {
       this.heading.textContent = 'Checking…';
       this.body.replaceChildren();
@@ -219,13 +224,24 @@ export class ProofView extends Widget {
     this.timer = window.setTimeout(() => this.queue.schedule(this.check), 160);
   }
 
+  private manual(message: string) {
+    // Keep the last explicit output visible alongside the notice.
+    this.cell.removeClass('lean-live');
+    this.node.dataset.state = 'manual';
+    this.heading.textContent = message;
+    this.body.replaceChildren();
+    this.show();
+    this.resize.observe(this.cell.node);
+  }
+
   // Send the debounced revision even if an older check hasn't returned.
   // Receiving the newer source lets the kernel abandon obsolete work.
   private check = async () => {
     const kernel = this.panel.sessionContext.session?.kernel;
-    if (this.isDisposed || !kernel) return;
+    if (this.isDisposed || !kernel || checkingPaused(this.panel)) return;
     const revision = this.revision;
-    const current = () => revision === this.revision && kernel === this.panel.sessionContext.session?.kernel;
+    const current = () => revision === this.revision && kernel === this.panel.sessionContext.session?.kernel &&
+      !checkingPaused(this.panel);
     try {
       const code = this.cell.model.sharedModel.getSource();
       const cursor = this.cursor === 0 && !this.cell.editor?.hasFocus() ? code.length : this.cursor;
@@ -238,11 +254,16 @@ export class ProofView extends Widget {
       const { content } = await kernel.requestInspect(request);
       if (!current() || (content.status === 'ok' && content.found === false)) return;
       const result = content.status === 'ok'
-        ? content.data['application/vnd.lean.proof+json'] as unknown as Proof | {error: string}
+        ? content.data['application/vnd.lean.proof+json'] as unknown as Proof | {error: string} | {manual: string}
         : undefined;
       if (!result || 'error' in result) {
         throw new Error(result?.error || 'Run this cell with the Lean 4 (proof cells) kernel.');
       }
+      if ('manual' in result) {
+        this.manual(result.manual);
+        return;
+      }
+      this.cell.addClass('lean-live');
       this.renderProof(result);
     } catch (error) {
       if (current()) {

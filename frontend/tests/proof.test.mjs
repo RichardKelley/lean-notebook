@@ -15,6 +15,7 @@ for (const name of ['window', 'document', 'Element', 'HTMLElement', 'Node', 'Mou
 globalThis.DragEvent = window.MouseEvent;
 globalThis.ResizeObserver = class { observe() {} disconnect() {} };
 const { Panel, Widget } = await import('@lumino/widgets');
+const { pauseKey, registerChecking } = await import('../lib/checking.js');
 const { PreviewQueue, ProofView, syncProofOutput, watchEditorEntry } = await import('../lib/proof.js');
 const style = document.createElement('style');
 style.textContent = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
@@ -125,6 +126,61 @@ test('typing can restart a preview when the editor already has focus', async t =
   interact('beforeinput');
   await wait(200);
   assert.equal(kernel.requestInspect.mock.callCount(), 1);
+});
+
+test('an explicit evaluation explains why the preview is off and leaves saved output visible', async t => {
+  const { view, kernel, output, outputVisible, edit } = fixture(t, 'preview');
+  output.node.textContent = '42';
+  const manual = '#eval runs only when you execute the cell.';
+  kernel.requestInspect.mock.mockImplementationOnce(async () => ({
+    content: { status: 'ok', found: true, data: { 'application/vnd.lean.proof+json': { manual } } }
+  }));
+  edit('#eval 6 * 7');
+  await wait(200);
+  assert.equal(view.node.dataset.state, 'manual');
+  assert.equal(view.node.querySelector('.lean-title').textContent, manual);
+  assert.equal(window.getComputedStyle(view.node.querySelector('.lean-status')).display, 'none');
+  assert.ok(outputVisible());
+  assert.equal(output.node.textContent, '42');
+  edit('example : True := by trivial');
+  await wait(200);
+  assert.equal(view.node.querySelector('.lean-title').textContent, 'No goals');
+  assert.ok(!outputVisible());
+});
+
+test('pausing is notebook-wide and prevents editor entry, edits and cursor checks', async t => {
+  const a = fixture(t, 'preview', 'a');
+  const b = fixture(t, 'preview', 'b', a);
+  const metadata = new Map();
+  a.panel.content.model = {
+    getMetadata: key => metadata.get(key), setMetadata: (key, value) => metadata.set(key, value),
+    deleteMetadata: key => metadata.delete(key)
+  };
+  a.kernel.name = 'lean_proof';
+  const commands = { addCommand: t.mock.fn(), notifyCommandChanged: t.mock.fn() };
+  const menu = { addItem: t.mock.fn() }, palette = { addItem: t.mock.fn() };
+  registerChecking({ commands, contextMenu: menu }, { currentWidget: a.panel }, palette);
+  const [id, command] = commands.addCommand.mock.calls[0].arguments;
+  for (const target of [menu, palette]) assert.equal(target.addItem.mock.calls[0].arguments[0].command, id);
+  assert.match(command.label(), /^Pause/);
+  command.execute();
+  assert.equal(metadata.get(pauseKey), true);
+  assert.match(command.label(), /^Resume/);
+  a.view.preview();
+  b.edit('example : True := by');
+  b.move(3);
+  await wait(200);
+  for (const proof of [a, b]) {
+    assert.equal(proof.view.node.dataset.state, 'manual');
+    assert.ok(proof.outputVisible());
+  }
+  command.execute();
+  assert.ok(!metadata.has(pauseKey));
+  await wait(200);
+  assert.equal(a.kernel.requestInspect.mock.callCount(), 0);
+  a.move(3);
+  await wait(200);
+  assert.equal(a.kernel.requestInspect.mock.callCount(), 1);
 });
 
 test('only a standalone No goals stream in a Proof cell gets the green header', t => {

@@ -5,6 +5,7 @@ import re
 from threading import Event
 from uuid import uuid4
 
+from .effects import evaluations, without_evaluations
 from .server import LeanServer, ServerError
 
 
@@ -30,12 +31,15 @@ def _position(code: str, cursor: int, offset: int) -> dict:
 class Result:
     goals: list[str] | None
     messages: list[dict]
+    manual: str | None = None
 
     @property
     def failed(self):
         return any(m["severity"] == 1 for m in self.messages)
 
     def text(self):
+        if self.manual:
+            return self.manual
         lines = []
         for m in self.messages:
             kind = {1: "error", 2: "warning"}.get(m["severity"])
@@ -46,10 +50,19 @@ class Result:
         return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class Cell:
+    source: str       # Original text, for detecting edits and reruns.
+    context: str      # Text safe to replay with respect to explicit evaluations.
+
+
 class Session:
     def __init__(self):
         self.server = LeanServer()
-        self.cells: dict[str, str] = {}
+        self.cells: dict[str, Cell] = {}
+
+    def committed(self, key: str, code: str) -> bool:
+        return key in self.cells and self.cells[key].source == code
 
     def discard_deleted(self, deleted: list[str]):
         # A later entry may refer to a deleted declaration. Keep only the
@@ -61,28 +74,36 @@ class Session:
                 self.cells = self._before(key)
                 break
 
-    def _before(self, key: str | None) -> dict[str, str]:
+    def _before(self, key: str | None) -> dict[str, Cell]:
         before = {}
-        for name, source in self.cells.items():
+        for name, cell in self.cells.items():
             if name == key:
                 break
-            before[name] = source
+            before[name] = cell
         return before
 
-    def _context(self, key: str | None) -> tuple[dict[str, str], str]:
+    def _context(self, key: str | None) -> tuple[dict[str, Cell], str]:
         # A rerun replaces a cell at its original position. Never include the
         # previous version of the theorem in its own proof context.
         before = self._before(key)
-        return before, "".join(source + "\n\n" for source in before.values())
+        return before, "".join(cell.context + "\n\n" for cell in before.values() if cell.context)
 
     def hover(self, code: str, cell_id: str, cursor: int) -> str | None:
         if not 0 <= cursor < len(code):
             return None
         _, prefix = self._context(cell_id)
-        return self.server.hover(
-            prefix + code + "\n", _position(code, cursor, prefix.count("\n")),
-            committed=self.cells.get(cell_id) == code,
-        )
+        position = _position(code, cursor, prefix.count("\n"))
+        committed = self.committed(cell_id, code)
+        if committed and (context := self.cells[cell_id].context) != code:
+            # The original evaluation is available just after execution.
+            # Later documents contain only the retained declaration lines.
+            if self.server.matches(prefix + code + "\n"):
+                return self.server.hover(prefix + code + "\n", position, committed=False)
+            line = code.count("\n", 0, cursor)
+            if not context or not context.split("\n")[line].strip():
+                return None
+            code = context
+        return self.server.hover(prefix + code + "\n", position, committed=committed)
 
     def complete(self, code: str, cell_id: str | None, cursor: int, *,
                  names_only=False, cancel: Event | None = None) -> tuple[int, int, dict[str, str]]:
@@ -93,9 +114,9 @@ class Session:
         qualifier, _, word = token.rpartition(".")
         start = cursor - len(word)
         end = cursor + len(re.match(r"[\w'!?]*", code[cursor:])[0])
-        if names_only:
-            # Automatic requests in ordinary cells must not run the draft
-            # (in particular #eval). Query just its identifier in context.
+        if names_only or evaluations(code).commands:
+            # Only query the identifier. Even an explicit completion is
+            # not permission to evaluate the cell.
             if not token or token.startswith("."):
                 return cursor, cursor, {}
             code = "#check " + token
@@ -125,11 +146,15 @@ class Session:
 
     def check(self, code: str, cell_id: str | None, *, preview=False, cursor=None,
               cancel: Event | None = None) -> Result:
+        effects = evaluations(code)
+        if preview and effects.commands:
+            return Result(None, [], f"{effects.commands[0][1]} runs only when you execute the cell.")
         key = cell_id or str(uuid4())
         before, prefix = self._context(key)
         offset = prefix.count("\n")
         position = _position(code, cursor, offset) if cursor is not None else None
-        diagnostics, goals = self.server.check(prefix + code + "\n", position, cancel)
+        diagnostics, goals = self.server.check(prefix + code + "\n", position, cancel,
+                                               rerun_from=prefix if effects.commands else None)
         last_line = code.count("\n")
 
         def local(pos):
@@ -161,6 +186,10 @@ class Session:
                 "message": diagnostic["message"].rstrip(),
             })
         result = Result(goals, messages)
-        if not preview and not result.failed and self.cells.get(key) != code:
-            self.cells = {**before, key: code}
+        if not preview and not result.failed and not self.committed(key, code):
+            context = code
+            if effects.commands:
+                ranges, symbols = self.server.command_ranges()
+                context = without_evaluations(code, effects, ranges, symbols, offset)
+            self.cells = {**before, key: Cell(code, context)}
         return result

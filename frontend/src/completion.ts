@@ -9,6 +9,7 @@ import type { CodeCell } from '@jupyterlab/cells';
 import type { CodeMirrorEditor } from '@jupyterlab/codemirror';
 import type { NotebookPanel } from '@jupyterlab/notebook';
 
+import { checkingPaused } from './checking.js';
 import { pending } from './unicode.js';
 
 export function leanSource(panel: NotebookPanel, cell: CodeCell): CompletionSource {
@@ -16,13 +17,13 @@ export function leanSource(panel: NotebookPanel, cell: CodeCell): CompletionSour
   return ifNotIn(['comment', 'string'], async context => {
     const { state, pos, explicit, view } = context;
     const kernel = panel.sessionContext.session?.kernel;
-    if (kernel?.name !== 'lean_proof' || state.readOnly || !state.selection.main.empty ||
+    if (kernel?.name !== 'lean_proof' || checkingPaused(panel) || state.readOnly || !state.selection.main.empty ||
         state.selection.ranges.length !== 1 || state.field(pending, false)?.length) return null;
     // Never pop up on whitespace (especially the newline after "by").
     if (!explicit && (!context.matchBefore(/[\p{L}\p{N}_'!?.]+/u) ||
         context.tokenBefore(['keyword', 'meta', 'atom', 'number']))) return null;
 
-    const current = () => !context.aborted && !cell.isDisposed &&
+    const current = () => !context.aborted && !cell.isDisposed && !checkingPaused(panel) &&
       panel.content.activeCell === cell && panel.sessionContext.session?.kernel === kernel &&
       (!view || (view.hasFocus && view.state.doc === state.doc && view.state.selection.main.head === pos));
     if (!current()) return null;

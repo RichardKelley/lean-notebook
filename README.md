@@ -73,7 +73,8 @@ example (hgreen : True) : True := by
 Proof suggestions use the current draft. Automatic suggestions in **Code** cells look
 up just the name in the context of earlier successful runs, including their imports.
 Use **Ctrl+Space** for local names or tactics inside a Code cell. This asks Lean to
-check the whole draft and can run commands with side effects such as `#eval`.
+check the whole draft. Cells with explicit evaluation commands get name suggestions
+only, even with **Ctrl+Space**.
 Completion never adds a declaration to later cells or advances the execution count.
 
 ## Inspect types and documentation
@@ -131,9 +132,7 @@ earlier hypotheses or additional goals. Short proofs use only the space they nee
 You can keep editing several proofs while Lean is busy. A newer edit replaces an
 obsolete preview of the same proof. During an explicit run, JupyterLab holds the latest
 preview for each proof until the run finishes. Explicit runs keep their execution order.
-A slow check that is still current can delay other cells. Blocking IO such as
-`#eval IO.sleep 3000` may run to completion even after an edit. Cancelling a
-preview cannot undo side effects.
+A slow check that is still current can delay other cells.
 
 Choose **Code** to turn off proof mode and keep the source and last execution output.
 In a regular code cell, **Ctrl + Enter** runs the cell in place without changing its type.
@@ -143,6 +142,30 @@ Opening the notebook or selecting a cell in command mode leaves the preview off.
 After clearing output or restarting the kernel, click in the proof or press **Enter**
 to preview it again. Rerun any earlier definitions it needs after a restart.
 The notebook stores the output from the last explicit execution.
+
+## Control automatic checking
+
+**Only check notebooks you trust.** Lean can run IO while elaborating tactics,
+macros and custom commands. Opening a saved notebook does not start proof checks.
+By default, clicking into a proof or entering edit mode starts its preview.
+
+To edit without automatic elaboration, right-click a Code or Proof cell and choose
+**Pause Lean Live Checking in Notebook**. The command is also in the command palette
+under **Lean**. Pausing covers the whole notebook because cells share a Lean document.
+It suspends previews and Lean completion, including **Ctrl+Space**. Explicit runs,
+Unicode input and hover on already checked text remain available. Saving the notebook
+preserves the pause. Choose **Resume Lean Live Checking in Notebook** to allow checking
+on the next editor interaction.
+
+The kernel reserves `#eval`, `#eval!`, `run_cmd`, `run_elab` and `run_meta` for explicit
+runs. In a Proof cell containing one of these commands, a notice replaces the preview
+and the last saved output stays visible. Running the cell again repeats the evaluation.
+Later checks reuse ordinary declarations from the cell and omit the evaluation commands.
+Keep declarations that later cells need outside those commands.
+
+This safeguard recognizes explicit command syntax. Other Lean code, including imported
+metaprograms and custom tactics, can still perform IO during checking or context
+reconstruction. Pausing cannot undo effects or stop work already sent to Lean.
 
 ## Execution model
 
@@ -155,8 +178,6 @@ The notebook stores the output from the last explicit execution.
   close. Rerun those cells to restore their declarations.
   After reordering or inserting cells, **Restart Kernel and Run All Cells** establishes the new order.
 - Lean accepts `sorry` with a warning. Check warnings before treating a proof as finished.
-- Preview only code you trust. Clicking into a proof can run Lean tactics and `#eval`
-  with IO. Live checks can repeat side effects. Keep effectful commands out of proof cells.
 
 ## Development
 
@@ -173,6 +194,8 @@ tooltips use the existing messages. Type tooltips send a separate inspection req
 with `lean_hover_id` and query `textDocument/hover` only on matching source.
 
 - `make test` runs the real Lean and Jupyter tests, including the example notebook.
+- `uv run --locked pytest -q -k evaluation` checks explicit runs and uses temporary
+  file counters to detect repeated IO during editing and context rebuilds.
 - `uv run --locked pytest -q -s -k busy_proofs` times two explicit runs and both
   updated proofs after replacing a five-second tactic in a warm kernel.
 - `make test-frontend` type-checks the extension and tests indentation, completions, hover, diagnostics,

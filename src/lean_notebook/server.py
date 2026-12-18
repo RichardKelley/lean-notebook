@@ -129,12 +129,17 @@ class LeanServer:
         self._source = source
         self._checked = False
 
-    def _query(self, source: str, method: str, position: dict | None, cancel: Event | None):
+    def _query(self, source: str, method: str, position: dict | None, cancel: Event | None,
+               *, rerun_from: str | None = None):
         try:
             if self._process is None or self._process.poll() is not None:
                 self._start()
             if cancel is not None and cancel.is_set():
                 raise Superseded
+            # Lean caches an unchanged command, even across explicit runs.
+            # Withdraw the old evaluation before submitting it again.
+            if rerun_from is not None and self._source and self._source.startswith(rerun_from):
+                self._update(rerun_from)
             self._update(source)
             if not self._checked:
                 doc = {"uri": self.uri, "version": self._version}
@@ -149,13 +154,24 @@ class LeanServer:
             self.close()
             raise
 
-    def check(self, source: str, position: dict | None, cancel: Event | None = None):
-        goal = self._query(source, "$/lean/plainGoal", position, cancel)
+    def check(self, source: str, position: dict | None, cancel: Event | None = None,
+              *, rerun_from: str | None = None):
+        goal = self._query(source, "$/lean/plainGoal", position, cancel, rerun_from=rerun_from)
         return self._diagnostics, goal["goals"] if goal else None
+
+    def command_ranges(self) -> tuple[list[dict], list[dict]]:
+        # Lean reports the first and last source line of each multiline
+        # command. This reads the checked syntax without elaborating it again.
+        params = {"textDocument": {"uri": self.uri}}
+        return (self._request("textDocument/foldingRange", params),
+                self._request("textDocument/documentSymbol", params))
 
     def complete(self, source: str, position: dict, cancel: Event | None = None) -> list[dict]:
         result = self._query(source, "textDocument/completion", position, cancel)
         return result.get("items", []) if isinstance(result, dict) else result or []
+
+    def matches(self, source: str) -> bool:
+        return self._process is not None and self._checked and self._source == source
 
     def hover(self, source: str, position: dict, *, committed: bool) -> str | None:
         # Never go through _query: starting Lean or changing the document

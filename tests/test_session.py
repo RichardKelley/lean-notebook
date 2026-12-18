@@ -2,6 +2,7 @@ from threading import Event
 
 import pytest
 
+from lean_notebook.effects import evaluations
 from lean_notebook.server import Superseded
 from lean_notebook.session import Session
 
@@ -24,6 +25,62 @@ def test_execution_and_cell_local_output(lean):
     assert bad.text().startswith("2:8: error:")
     assert "missingName" in bad.text()
     assert "d" not in lean.cells
+
+
+def test_evaluations_run_once_per_execution_and_never_during_rebuilds(lean, tmp_path):
+    counter = tmp_path / "ticks"
+    action = f'IO.FS.withFile "{counter}" .append fun h => h.putStrLn "tick"'
+    source = f"def answer := 42\n#eval do\n  {action}\n  pure ()\n/-- Later. -/\ndef plusOne := answer + 1"
+    assert not lean.check(source, "mixed").failed
+    assert counter.read_text() == "tick\n"
+    assert not lean.check(source, "mixed").failed
+    assert counter.read_text() == "tick\ntick\n"
+
+    proof = "example : plusOne = 43 := by rfl"
+    for cursor in (proof.index("by") + 2, len(proof)):
+        assert not lean.check(proof, "proof", preview=True, cursor=cursor).failed
+    assert not lean.check(proof.replace("rfl", "exact rfl"), "proof", preview=True).failed
+    assert not lean.check("def answer := 0", "mixed", preview=True).failed
+    assert "plusOne" in lean.complete("#check plusO", "proof", len("#check plusO"))[2]
+    lean.server.close()
+    assert not lean.check(proof, "proof", preview=True).failed
+    assert lean.check("#eval plusOne", "run").text() == "43"
+    assert counter.read_text() == "tick\ntick\n"
+
+
+def test_manual_commands_leave_no_preview_or_completion_side_effects(lean, tmp_path):
+    marker = tmp_path / "marker"
+    for command in ["#eval", "#eval!", "run_cmd", "run_elab", "run_meta"]:
+        code = f'{command} IO.FS.writeFile "{marker}" "ran"\n#check Nat.su'
+        result = lean.check(code, "proof", preview=True, cursor=len(code))
+        assert command in result.manual and not result.failed
+        assert lean.server._process is None
+        assert not marker.exists()
+    assert "succ" in lean.complete(code, "proof", len(code))[2]
+    assert not marker.exists() and not lean.cells
+
+
+def test_evaluation_tokens_ignore_literals_and_nested_comments(lean):
+    code = r'''/- #eval /- run_cmd -/ #eval! -/
+def «#eval» := "string \" #eval"
+def quoted := r#"raw " run_meta "# -- #eval
+example : True := by trivial'''
+    result = lean.check(code, "proof", preview=True, cursor=len(code))
+    assert result.manual is None and result.goals == [] and not result.failed
+    assert evaluations(code + "\n#eval! 2").commands == [(len(code) + 1, "#eval!")]
+
+
+@pytest.mark.parametrize("source", [
+    '#eval "𝔸" def answer := 42',
+    'def answer := 42 #eval answer',
+    '/- comment\n-/ #eval 3 /- another\ncomment -/\ndef answer := 42',
+    'open Nat in\n#eval 1\n#eval! 3\ndef answer := 42',
+])
+def test_mixed_cell_preserves_declarations_and_comments(lean, source):
+    assert not lean.check(source, "mixed").failed
+    assert lean.check("#eval answer", "after").text() == "42"
+    assert "#eval" not in lean.cells["mixed"].context
+    assert "answer : Nat" in lean.hover(source, "mixed", source.index("answer"))
 
 
 def test_diagnostic_ranges_are_cell_local_utf16_and_include_multiline_tactics(lean):
@@ -73,10 +130,10 @@ def test_goal_at_cursor_and_warning(lean):
 
 
 def test_utf16_position_and_prefix(lean, monkeypatch):
-    lean.cells = {"a": "-- a\n-- b"}
+    lean.check("-- a\n-- b", "a")
     code = "example : True := by\n  /- 𝔸 -/ trivial"
 
-    def inspect(source, position, cancel=None):
+    def inspect(source, position, cancel=None, *, rerun_from=None):
         assert source == "-- a\n-- b\n\n" + code + "\n"
         assert position == {"line": 4, "character": len("  /- 𝔸 -/") + 1}
         return [], []

@@ -208,6 +208,24 @@ def preview(request, code, cursor=None):
     return reply["content"]["data"]["application/vnd.lean.proof+json"]
 
 
+def test_explicit_evaluation_is_never_replayed_by_proof_or_completion(kernel_request, tmp_path):
+    counter = tmp_path / "counter"
+    action = f'#eval IO.FS.withFile "{counter}" .append fun h => h.putStrLn "tick"'
+    draft = action + "\n#check Nat.su"
+    for cursor in (0, len(draft)):
+        result = preview(kernel_request, draft, cursor)
+        assert "#eval" in result["manual"] and not result["committed"]
+    reply = kernel_request("complete", code=draft, cursor_pos=len(draft), lean_cell_id="proof")
+    assert "succ" in reply["content"]["matches"] and not counter.exists()
+    for count in (1, 2):
+        reply = kernel_request("execute", code=action)["content"]
+        assert reply["status"] == "ok" and reply["execution_count"] == count
+        assert counter.read_text() == "tick\n" * count
+        assert preview(kernel_request, action)["committed"]
+    assert kernel_request("execute", code="def foo := 42", cell="later")["content"]["execution_count"] == 3
+    assert counter.read_text() == "tick\ntick\n"
+
+
 def test_hover_reads_checked_types_and_docs_without_executing_code(kernel_request, tmp_path):
     def hover(code, word, cell="proof"):
         reply = kernel_request("inspect", code=code, cursor_pos=code.index(word),
@@ -232,7 +250,7 @@ def test_hover_reads_checked_types_and_docs_without_executing_code(kernel_reques
     assert hover(proof, "h :") is None
     assert not marker.exists()
     assert preview(kernel_request, proof)["goals"] == []
-    marker.unlink(missing_ok=True)
+    assert not marker.exists()
     assert "h : 𝔸 = 1" in hover(proof, "h :")
     assert "h : 𝔸 = 1" in hover(proof, "h)")
     twice = hover(proof, "twice")

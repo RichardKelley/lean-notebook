@@ -55,6 +55,18 @@
   --lean-state: var(--jp-error-color1);
 }
 
+.lean-proof[data-state="manual"] {
+  --lean-state: var(--jp-ui-font-color2);
+}
+
+.lean-proof[data-state="manual"] .lean-status {
+  display: none;
+}
+
+.lean-proof[data-state="manual"] .lean-title {
+  font-weight: normal;
+}
+
 .lean-header {
   display: flex;
   align-items: center;
