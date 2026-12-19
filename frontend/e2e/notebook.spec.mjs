@@ -48,6 +48,67 @@ test('opening Lean.ipynb is idle and Code cells retain normal execution', async 
   expect(lab.traffic.previews).toHaveLength(0);
 });
 
+const symbols = page => page.locator('.jp-NotebookPanel-toolbar [title^="Insert Lean Unicode symbol"]');
+
+test('Proof toolbar, shortcuts and saved metadata survive reopening', { tag: '@compat' }, async ({ page, lab }) => {
+  await lab.open([['theorem savedProof : True := by'], ['#check savedProof']]);
+  const proof = lab.cell(0);
+  await expect(symbols(page)).toBeVisible();
+  await expect(cellType(page).locator('option[value="proof"]')).toHaveText('Proof');
+  await cellType(page).selectOption('proof');
+  await expect(proof).toHaveClass(/lean-marked/);
+  await editEnd(page, proof);
+  await expect(preview(proof)).toContainText('⊢ True');
+  await page.keyboard.press('ControlOrMeta+Alt+Backslash');
+  await expect(page.locator('.lean-symbol-picker')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.lean-symbol-picker')).toHaveCount(0);
+  await editEnd(page, proof);
+  await page.keyboard.insertText(' trivial');
+  await expect(title(proof)).toHaveText('No goals');
+  await page.keyboard.press('Control+Enter');
+  await expect(prompt(proof)).toContainText('[1]');
+  await expect(editor(proof)).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect.poll(async () => (await lab.savedNotebook()).cells[0]).toMatchObject({
+    cell_type: 'code', metadata: { leanProof: true }, execution_count: 1
+  });
+
+  await page.reload();
+  await expect(proof).toHaveClass(/lean-marked/);
+  await expect(cellType(page)).toHaveValue('proof');
+  await expect(symbols(page)).toBeVisible();
+  await editEnd(page, proof);
+  await expect(title(proof)).toHaveText('No goals');
+  await page.keyboard.press('Shift+Enter');
+  await expect(prompt(proof)).toContainText('[2]');
+  await expect(lab.cell(1)).toHaveClass(/jp-mod-active/);
+  await expect(cellType(page)).toHaveValue('code');
+});
+
+test('a saved Proof executes as Code with the extension disabled', { tag: '@compat' }, async ({ page, lab }) => {
+  const source = 'theorem savedProof : True := by trivial';
+  await lab.open([[source, true], ['#check savedProof']], { kernelOnly: true });
+  const proof = lab.cell(0);
+  await expect(cellType(page)).toHaveValue('code');
+  await expect(cellType(page).locator('option[value="proof"]')).toHaveCount(0);
+  await expect(symbols(page)).toHaveCount(0);
+  await editEnd(page, proof);
+  await expectQuiet(page, lab.traffic, [0, 0]);
+  await page.keyboard.press('Shift+Enter');
+  await expect(prompt(proof)).toContainText('[1]');
+  await expect(output(proof)).toHaveText('No goals');
+  await expect(preview(proof)).toHaveCount(0);
+  await page.keyboard.press('Control+Enter');
+  await expect(output(lab.cell(1))).toContainText('savedProof : True');
+  expect(lab.traffic.executions).toEqual([source, '#check savedProof']);
+  expect(lab.traffic.previews).toEqual([]);
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect.poll(async () => (await lab.savedNotebook()).cells[0]).toMatchObject({
+    cell_type: 'code', metadata: { leanProof: true }, execution_count: 1
+  });
+});
+
 test('a nested notebook imports a local Lake module for preview and execution', async ({ page, lab }) => {
   await lab.open([
     ['import Tutorial'], ['theorem fromLibrary : demoValue = 37 := by', true], ['#check fromLibrary']

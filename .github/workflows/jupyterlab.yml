@@ -28,7 +28,8 @@ jobs:
       - run: make kernel
       - run: npm ci --prefix frontend --no-audit --no-fund
       - run: frontend/node_modules/.bin/playwright install --with-deps --only-shell chromium
-      - run: make test-e2e
+      - name: Run browser tests and check the wheel on minimum and current JupyterLab
+        run: make test-e2e test-compat
       - name: Save screenshots, traces and server logs
         if: failure()
         uses: actions/upload-artifact@v6

@@ -1,4 +1,4 @@
-.PHONY: setup kernel extension build dist lab test test-frontend test-e2e
+.PHONY: setup kernel extension build dist lab test test-frontend test-e2e test-compat
 
 setup: kernel extension
 
@@ -28,3 +28,6 @@ test-frontend:
 
 test-e2e: build
 	npm --prefix frontend run test:e2e
+
+test-compat: build
+	.venv/bin/python tests/check_jupyterlab.py

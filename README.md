@@ -29,6 +29,34 @@ To update, run `python -m pip install --upgrade lean-notebook`. To remove the
 kernel and extension, run `python -m pip uninstall lean-notebook` in the same
 environment. Lean and JupyterLab remain installed.
 
+## JupyterLab support and other clients
+
+The interactive editor supports **JupyterLab 4.5.0 through 4.x**. We tested the
+same wheel on JupyterLab 4.5.0 and 4.7.0 with Python 3.12 and Lean 4.36.0.
+The package installs JupyterLab, the `lean_proof` kernel and the
+`lean-proof-cells` extension together.
+
+| To do this | What you need |
+| --- | --- |
+| Run Lean, check theorems and use their declarations in later cells | A Jupyter client connected to the Lean kernel, with Lean 4 on the kernel's PATH |
+| Choose **Proof**, see goals as you edit, use Unicode input, or rebuild Lean context | The Lean kernel and the enabled extension in a supported JupyterLab |
+
+A saved Proof is a standard code cell with `"leanProof": true` in its metadata.
+With the extension disabled, JupyterLab shows **Code**. You can still execute the
+proof with **Shift+Enter** and run `#check` on the theorem in the next cell.
+Results appear as ordinary notebook output. Saving in JupyterLab preserves the
+Proof marker, so the live editor is available again when you re-enable the extension.
+
+Other clients may omit cell metadata when executing or saving a notebook.
+If the kernel receives no `leanProof` flag, an unfinished proof is a Lean error
+and can stop **Run All**. A completed theorem can succeed silently. If a client
+removes the marker on save, select **Proof** again in JupyterLab to restore it.
+The extension's controls, live goals and stale warnings are specific to JupyterLab.
+
+If **Proof** is missing, check the notebook's selected kernel and run
+`jupyter labextension list` in the environment that starts JupyterLab.
+Look for `lean-proof-cells` marked `enabled` and `OK`.
+
 ## Run from a source checkout
 
 Use a terminal in this directory with [Elan](https://github.com/leanprover/elan),
@@ -45,8 +73,9 @@ Elan can fetch the pinned toolchain on the first invocation. Setup installs the 
 the built extension inside the project's `.venv`. It leaves other Jupyter kernels alone.
 After setup, use `make lab` to reopen the notebook. Stop the server with Ctrl+C in its terminal.
 
-For a kernel-only setup, use `make kernel` followed by `make lab`. The sample still runs as
-ordinary Lean code without the extension. For a new notebook, select **Lean 4 (proof cells)**.
+On a fresh checkout, `make kernel` followed by `make lab` runs the sample without
+building the extension. This also works without Node.js or npm. If you previously
+built the extension, `make kernel` leaves it in place.
 
 ## Type Lean symbols
 
@@ -508,6 +537,8 @@ with `lean_hover_id` and query `textDocument/hover` only on matching source.
   live previews and Jupyter output. It also checks every entry in the installed Lean
   abbreviation table. Run `make setup` first.
 - `make test-e2e` rebuilds the extension and runs the [JupyterLab browser tests](#jupyterlab-browser-tests).
+- `make test-compat` builds one wheel and checks it in two temporary environments
+  with JupyterLab 4.5.0 and the newest compatible JupyterLab 4 release.
 - `make build` type-checks and rebuilds the installed extension after frontend edits.
   Refresh JupyterLab to load the new bundle. Use `make setup` after dependency changes.
 - Restart the kernel after Python edits. To verify the local installation, use
@@ -530,6 +561,13 @@ The browser is only needed for these tests. Each test starts its own JupyterLab 
 on a loopback port with a temporary notebook directory, settings and runtime files.
 The suite uses a copy of `Lean.ipynb` and short exercise notebooks. You can leave
 your own JupyterLab session open.
+
+Run `make test-compat` after the same browser setup to check the supported
+versions. The tests use the toolbar to create a Proof, open the Unicode picker
+with its shortcut, exercise **Ctrl+Enter** and **Shift+Enter**, and check the
+saved metadata after reopening. A separate test disables the extension in the
+temporary server's configuration, runs a saved proof and checks the theorem in
+a later cell. Your JupyterLab settings are unchanged.
 
 The [Playwright tests](https://github.com/RichardKelley/lean-notebook/blob/main/frontend/e2e/notebook.spec.mjs)
 check editor focus, keyboard and toolbar execution, live goals, errors and corrections, theorem availability,

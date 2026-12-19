@@ -82,12 +82,24 @@ export const test = base.extend({
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
       const cells = page.locator('.jp-Notebook .jp-CodeCell');
+      let path;
       await use({
         traffic,
         cells,
         cell: i => cells.nth(i),
-        async open(exercises, { lake = false } = {}) {
-          let path = exercises ? 'Exercises.ipynb' : 'Lean.ipynb';
+        async savedNotebook() {
+          return JSON.parse(await readFile(join(root, path)));
+        },
+        async open(exercises, { lake = false, kernelOnly = false } = {}) {
+          path = exercises ? 'Exercises.ipynb' : 'Lean.ipynb';
+          if (kernelOnly) {
+            // JupyterLab reads this server's private config when serving the page.
+            const config = join(temp, 'config', 'labconfig');
+            await mkdir(config, { recursive: true });
+            await writeFile(join(config, 'page_config.json'), JSON.stringify({
+              disabledExtensions: { 'lean-proof-cells': true }
+            }));
+          }
           if (lake) {
             await writeFile(join(root, 'lakefile.toml'), 'name = "workbook"\n[[lean_lib]]\nname = "Tutorial"\n');
             // Make the first import long enough to see the progress indicator.
@@ -104,7 +116,11 @@ export const test = base.extend({
             await writeFile(join(root, path), JSON.stringify(notebook));
           }
           await page.goto(url + 'lab/tree/' + path);
-          await expect(page.locator('.jp-Notebook .lean-marked').first()).toBeVisible();
+          if (!kernelOnly && (!exercises || exercises.some(([, proof]) => proof))) {
+            await expect(page.locator('.jp-Notebook .lean-marked').first()).toBeVisible();
+          } else {
+            await expect(cells.first()).toBeVisible();
+          }
           await expect.poll(() => traffic.session).toBeTruthy();
         },
         async menu(name, command) {
