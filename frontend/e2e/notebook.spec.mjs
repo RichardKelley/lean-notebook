@@ -528,11 +528,14 @@ test('rebuild restores a saved theorem after restart without running evaluations
   await expect(page.getByRole('tooltip')).toContainText('Rebuild Lean Context Through This Cell');
   await expectQuiet(page, lab.traffic, [0, 0]);
 
-  // The demo can have additional exercises between swapAnd and twice_succ.
-  const count = await lab.cells.count();
+  // Run All skips blank editors, including the cell Shift+Enter can append.
+  // Match editor content only, since even an empty cell has a prompt.
+  const runnable = lab.cells.filter({ has: page.locator('.cm-content', { hasText: /\S/ }) });
+  const count = await runnable.count();
   await lab.menu('Run', /^Run All Cells$/);
-  await expect(prompt(lab.cell(count - 1))).toContainText('[' + count + ']');
-  await expect(output(lab.cell(count - 1))).toHaveText('No goals');
+  await expect.poll(() => lab.traffic.executions.length).toBe(count);
+  await expect(prompt(runnable.last())).toContainText('[' + count + ']');
+  await expect(output(runnable.and(page.locator('.lean-marked')).last())).toHaveText('No goals');
   await expect(lab.cells.locator('.lean-saved-label')).toHaveCount(0);
   const before = lab.traffic.session;
   await lab.menu('Kernel', /^Restart Kernel…$/);
