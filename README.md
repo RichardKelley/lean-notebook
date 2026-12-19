@@ -673,7 +673,7 @@ keeps the distributions as GitHub artifacts and skips publication.
 
 To publish, match the versions in `pyproject.toml`, `frontend/package.json` and
 their lockfiles, then publish a stable GitHub release tagged `v<version>`
-(for example, `v0.1.0`). The workflow checks the tag, rebuilds and tests the
+(for example, `v0.2.0`). The workflow checks the tag, rebuilds and tests the
 artifacts, then uploads them using Trusted Publishing.
 
 ## License
