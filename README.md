@@ -208,14 +208,33 @@ without them. If you successfully change the original cell, those cells lose the
 declarations. Rerun them to restore their declarations.
 Independent helpers remain available. An unchanged rerun preserves the other cells.
 
-Put imports in a separate first cell. Lean needs them at the start of its file, so
-changing the imports requires rerunning the following cells. If a `namespace` or
-`section` spans several cells, a rerun stays inside that scope. After changing a
-declaration there, rerun the matching `end` and subsequent cells.
+If a `namespace` or `section` spans several cells, a rerun stays inside that scope.
+After changing a declaration there, rerun the matching `end` and subsequent cells.
 
 The example uses only the bundled Lean libraries. This project does not install
 Mathlib. Lean accepts `sorry` with a warning. Check warnings before treating a proof
 as finished.
+
+### Imports
+
+Put **all imports at the top of the first Lean cell**. Markdown, empty cells
+and comments may come before it. Keep multiple imports together in that one cell.
+
+```lean
+import Std
+import Lean
+```
+
+JupyterLab checks the cell's position even if you run it out of order. Clients
+without the extension can only check execution order. Run the imports first.
+If you have already run other code and need to insert an import cell, restart
+the kernel, then [rebuild through the last cell you need](#rebuild-lean-context).
+
+To change imports, edit the first cell and run it again. A successful change
+withdraws later declarations, so rebuild the cells that need them. A failed
+change leaves the last working context intact. Deleting or clearing the entire
+import cell leaves the running kernel unchanged. Restart and rebuild to remove
+its imports.
 
 ### Rebuild Lean context
 

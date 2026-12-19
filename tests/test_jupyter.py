@@ -560,3 +560,31 @@ def test_rebuild_skips_evaluations_and_stops_at_mixed_cells(kernel_request, tmp_
     assert rebuild(source)["metadata"]["leanRebuild"] == "restored"
     assert kernel_request("execute", code="example : seed = 21 := by rfl")["content"]["status"] == "ok"
     assert path.read_text() == "tick\n"
+
+
+def test_import_position_in_execution_preview_and_rebuild(kernel_request):
+    code = "import Std"
+    late = kernel_request("execute", cell="later", code=code, metadata={"leanFirstCell": False})
+    assert late["content"]["status"] == "error"
+    assert "first Lean cell" in late["content"]["evalue"]
+    assert late["metadata"]["leanDiagnostics"][0]["column"] == 1
+    preview = kernel_request("inspect", code=code, cursor_pos=len(code), lean_cell_id="later",
+                             lean_first_cell=False)["content"]["data"]["application/vnd.lean.proof+json"]
+    assert "first Lean cell" in preview["messages"][0]["message"]
+    assert not preview["committed"]
+    first = kernel_request("execute", cell="later", code=code, metadata={"leanFirstCell": True})
+    assert first["content"]["status"] == "ok"
+    moved = kernel_request("execute", code="", silent=True, cell=None, metadata={
+        "leanRebuild": {"id": "later", "source": code, "first": False},
+    })
+    assert moved["content"]["status"] == "error" and "first Lean cell" in moved["content"]["evalue"]
+    assert kernel_request("execute", cell="query", code="#check Std.HashMap")["content"]["status"] == "ok"
+
+
+def test_inserted_first_import_explains_kernel_recovery(kernel_request):
+    assert kernel_request("execute", cell="old", code="def old := 21")["content"]["status"] == "ok"
+    result = kernel_request("execute", cell="new", code="import Std", metadata={"leanFirstCell": True})
+    assert result["content"]["status"] == "error"
+    message = result["content"]["evalue"]
+    assert "Restart the kernel" in message and "Rebuild Lean Context Through This Cell" in message
+    assert kernel_request("execute", cell="read", code="#check old")["content"]["status"] == "ok"

@@ -7,6 +7,7 @@ import { Widget } from '@lumino/widgets';
 import { isProof } from './celltype.js';
 import { rebuildLabel } from './checking.js';
 import type { History } from './history.js';
+import { firstLeanCell } from './language.js';
 
 export function registerRebuild(app: JupyterFrontEnd, tracker: INotebookTracker, palette: ICommandPalette) {
   const controllers = new WeakMap<NotebookPanel, Rebuild>();
@@ -117,6 +118,7 @@ export class Rebuild {
     const kernel = sessionContext.session?.kernel;
     if (this.running || kernel?.name !== 'lean_proof' || !(book.activeCell instanceof CodeCell)) return;
     const end = book.activeCellIndex + 1;
+    const first = firstLeanCell(this.panel);
     const sources = this.sources();
     const cells = book.widgets.slice(0, end).map((cell, index) => ({
       cell, index, id: cell.model.id, source: sources.get(cell.model.id), proof: isProof(cell)
@@ -137,7 +139,7 @@ export class Rebuild {
         // No source in the ordinary code field, even with an older kernel.
         const reply = await kernel.requestExecute(
           { code: '', silent: true, store_history: false, allow_stdin: false },
-          true, { leanRebuild: { id, source, proof } }
+          true, { leanRebuild: { id, source, proof, first: id === first } }
         ).done;
         if (status.isDisposed) return;
         if (reply.content.status !== 'ok') {

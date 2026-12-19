@@ -3,6 +3,7 @@ import {
 } from '@codemirror/language';
 import { Prec } from '@codemirror/state';
 import type { IEditorLanguageRegistry } from '@jupyterlab/codemirror';
+import type { NotebookPanel } from '@jupyterlab/notebook';
 
 import { pending } from './unicode.js';
 
@@ -131,6 +132,13 @@ export function leanCode(source: string) {
     }
   });
   return code + source.slice(start);
+}
+
+/** The import block can follow Markdown, blank cells and introductory comments. */
+export function firstLeanCell(panel: NotebookPanel) {
+  for (const { model } of panel.content.widgets) {
+    if (model.type === 'code' && leanCode(model.sharedModel.getSource()).trim()) return model.id;
+  }
 }
 
 export function registerLean(registry: IEditorLanguageRegistry) {

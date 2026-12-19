@@ -125,7 +125,8 @@ class LeanKernel(Kernel):
         pending = None
         try:
             proof = metadata.get("leanProof") is True
-            result = self.lean.check(code, cell_id, proof=proof, cursor=len(code) if proof else None)
+            result = self.lean.check(code, cell_id, proof=proof, cursor=len(code) if proof else None,
+                                     first=metadata.get("leanFirstCell"))
             text = result.text()
             dependencies = result.dependencies
             failed = result.failed
@@ -162,7 +163,7 @@ class LeanKernel(Kernel):
             key, source = request.get("id"), request.get("source")
             if not isinstance(key, str) or not key or not isinstance(source, str):
                 raise ServerError("Missing cell ID or source for Lean context rebuild.")
-            result = self.lean.rebuild(key, source, request.get("proof") is True)
+            result = self.lean.rebuild(key, source, request.get("proof") is True, first=request.get("first"))
             if result is not None and result.failed:
                 raise ServerError(result.text())
         except (ServerError, OSError, KeyboardInterrupt) as exc:
@@ -219,7 +220,8 @@ class LeanKernel(Kernel):
         metadata = {}
         try:
             with self._draft(parent) as cancel:
-                result = self.lean.check(code, cell_id, preview=True, cursor=cursor_pos, cancel=cancel)
+                result = self.lean.check(code, cell_id, preview=True, cursor=cursor_pos, cancel=cancel,
+                                         first=content.get("lean_first_cell"))
             metadata["leanDependencies"] = result.dependencies
             data = {
                 "goals": result.goals,

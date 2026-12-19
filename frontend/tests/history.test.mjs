@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { History } from '../lib/history.js';
+import { firstLeanCell } from '../lib/language.js';
+
+test('the import cell follows Markdown, empty cells and comments in the current layout', () => {
+  const cell = (id, source, type = 'code') => ({
+    model: { id, type, sharedModel: { getSource: () => source } }
+  });
+  const widgets = [
+    cell('title', '# Introduction', 'markdown'), cell('blank', ' \n'),
+    cell('notes', '-- notes\n/- /- import Std -/\n more -/'),
+    cell('imports', 'import Std'), cell('query', '#check Std.HashMap')
+  ];
+  const panel = { content: { widgets } };
+  assert.equal(firstLeanCell(panel), 'imports');
+  widgets.unshift(cell('earlier', '#eval "-- not a comment"'));
+  assert.equal(firstLeanCell(panel), 'earlier');
+});
 
 const book = new Map([
   ['a', 'def seed := 1'], ['b', 'def twice := seed + seed'],

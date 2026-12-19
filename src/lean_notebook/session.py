@@ -6,7 +6,7 @@ import re
 from threading import Event
 from uuid import uuid4
 
-from .effects import command_text, evaluations, without_evaluations
+from .effects import command_text, evaluations, import_position, without_evaluations
 from .server import LeanServer, ServerError
 
 
@@ -146,6 +146,8 @@ def _scope_limit(keys: list[str], index: int, owners: list[str], symbols: list[d
 
 
 _HEADER = re.compile(r"^\s*(?:(?:public|meta)\s+)*(?:import|module|prelude)\b", re.MULTILINE)
+_IMPORT_PLACEMENT = "Put all imports at the top of the first Lean cell."
+_IMPORT_RECOVERY = "Restart the kernel, then choose “Rebuild Lean Context Through This Cell” on the last cell you need."
 
 # These commands can influence elaboration without a reference to a named
 # declaration, e.g. a simp lemma or an instance found by typeclass search.
@@ -170,9 +172,30 @@ class Session:
     def committed(self, key: str, code: str) -> bool:
         return key in self.cells and self.cells[key].source == code
 
-    def rebuild(self, key: str, code: str, proof: bool) -> Result | None:
+    def _import_problem(self, key: str, code: str, start: int, first: bool | None) -> Result | None:
+        # JupyterLab knows the visible order. Other clients expose only
+        # execution order. Count evaluations even though replay omits them.
+        active = next((k for k, cell in self.cells.items() if cell.commands or cell.source != cell.context), None)
+        if first is not False and active in (None, key):
+            return None
+        message = ("This kernel has already run another Lean cell." if first is True
+                   else _IMPORT_PLACEMENT)
+        if active is not None:
+            message += " " + _IMPORT_RECOVERY
+        pos = _position(code, start, 0)
+        line, column = pos["line"] + 1, pos["character"] + 1
+        return Result(None, [{
+            "line": line, "column": column, "endLine": line, "endColumn": column + len("import"),
+            "message": message, "severity": 1, "unsolvedGoals": False,
+        }])
+
+    def rebuild(self, key: str, code: str, proof: bool, *, first: bool | None = None) -> Result | None:
         """Restore one cell without replaying explicit evaluations or known declarations."""
         if self.committed(key, code):
+            # Even a previously valid import cell may have moved.
+            if (start := import_position(code, evaluations(code))) is not None:
+                if problem := self._import_problem(key, code, start, first):
+                    return problem
             return Result(None, [], dependencies=self.cells[key].dependencies)
         effects = evaluations(code)
         if effects.commands:
@@ -187,7 +210,7 @@ class Session:
             raise ServerError(
                 f"Run this cell explicitly or move {effects.commands[0][1]} to a separate cell."
             )
-        return self.check(code, key, proof=proof)
+        return self.check(code, key, proof=proof, first=first)
 
     def forget_pending(self, keys: list[str]):
         for key in keys:
@@ -257,13 +280,13 @@ class Session:
         self._last_analysis = before, code, deps
         return deps
 
-    def _without(self, key: str, cancel: Event | None) -> dict[str, Cell]:
+    def _without(self, key: str, cancel: Event | None, *, importing=False) -> dict[str, Cell]:
         # Never put the old theorem in its own proof. Later cells may depend
         # on it, but independent helpers should still be in scope on a rerun.
         keys = list(self.cells)
         index = keys.index(key)
         previous = self.cells[key].context
-        if _HEADER.search(self.cells[key].commands):
+        if importing or _HEADER.search(self.cells[key].commands):
             # Imports must stay at the start of the Lean file.
             return {k: self.cells[k] for k in keys[:index]}
         if not any(self.cells[k].context for k in keys[index + 1:]):
@@ -375,12 +398,22 @@ class Session:
         return start, end, {name: matches[name] for name in sorted(matches, key=rank)[:200]}
 
     def check(self, code: str, cell_id: str | None, *, preview=False, proof=False, cursor=None,
-              cancel: Event | None = None) -> Result:
+              cancel: Event | None = None, first: bool | None = None) -> Result:
         effects = evaluations(code)
+        key = cell_id or str(uuid4())
+        start = import_position(code, effects)
+        if start is not None:
+            if problem := self._import_problem(key, code, start, first):
+                return problem
         if preview and effects.commands:
             return Result(None, [], f"{effects.commands[0][1]} runs only when you execute the cell.")
-        key = cell_id or str(uuid4())
-        before, prefix = self._context(key, cancel)
+        if start is not None and key in self.cells:
+            # Adding imports to the first cell must check it before any
+            # helpers that an ordinary rerun might keep in scope.
+            before = self._without(key, cancel, importing=True)
+            prefix = _prefix(before)
+        else:
+            before, prefix = self._context(key, cancel)
         offset = prefix.count("\n")
         position = _position(code, cursor, offset) if cursor is not None else None
         diagnostics, goals = self.server.check(prefix + code + "\n", position, cancel,
@@ -406,6 +439,10 @@ class Session:
                 continue
             line, column = local(span["start"])
             end_line, end_column = local(span["end"])
+            message = diagnostic["message"].rstrip()
+            # Lean also catches an import after a declaration in the same cell.
+            if message.startswith("invalid 'import' command"):
+                message = _IMPORT_PLACEMENT + (" " + _IMPORT_RECOVERY if before else "")
             messages.append({
                 "line": line, "column": column,
                 "endLine": end_line, "endColumn": end_column,
@@ -413,7 +450,7 @@ class Session:
                 # LeanDiagnosticTag.unsolvedGoals is 1. Preserve the severity
                 # so an incomplete cell can never become committed context.
                 "unsolvedGoals": 1 in (diagnostic.get("leanTags") or []),
-                "message": diagnostic["message"].rstrip(),
+                "message": message,
             })
             if diagnostic.get("code") == "lean.unknownIdentifier":
                 messages[-1]["code"] = diagnostic["code"]
@@ -441,4 +478,5 @@ class Session:
                 ranges, symbols = self.server.command_ranges()
                 context = without_evaluations(code, effects, ranges, symbols, offset)
             self.cells = {**before, key: Cell(code, context, result.dependencies)}
+            self._view = key, before
         return result

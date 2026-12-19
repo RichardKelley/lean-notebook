@@ -14,6 +14,7 @@ _TOKEN = re.compile(
     re.DOTALL,
 )
 _COMMENT = re.compile(r"/-|-/")
+_IMPORT = re.compile(r"^\s*(?:(?:public|meta)\s+)*(import)(?![\w'!?])", re.MULTILINE)
 
 
 @dataclass
@@ -32,6 +33,7 @@ def evaluations(code: str) -> Evaluations:
             while depth:
                 delimiter = _COMMENT.search(code, pos)
                 if not delimiter:
+                    result.ignored.append((match.start(), len(code)))
                     return result
                 depth += 1 if delimiter[0] == "/-" else -1
                 pos = delimiter.end()
@@ -39,6 +41,7 @@ def evaluations(code: str) -> Evaluations:
             end = '"' + match["raw"]
             stop = code.find(end, pos)
             if stop == -1:
+                result.ignored.append((match.start(), len(code)))
                 return result
             pos = stop + len(end)
         if match["command"]:
@@ -46,6 +49,19 @@ def evaluations(code: str) -> Evaluations:
         else:
             result.ignored.append((match.start(), pos))
     return result
+
+
+def import_position(code: str, effects: Evaluations) -> int | None:
+    """Find the first import command, keeping source offsets for diagnostics."""
+    if "import" not in code:
+        return None
+    masked = list(code)
+    for start, end in effects.ignored:
+        # Comments are whitespace. A string or quoted name is still a token.
+        fill = " " if code.startswith(("--", "/-"), start) else "_"
+        masked[start:end] = (fill if c != "\n" else c for c in code[start:end])
+    match = _IMPORT.search("".join(masked))
+    return match.start(1) if match else None
 
 
 def command_text(code: str) -> str:

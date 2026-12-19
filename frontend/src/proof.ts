@@ -6,6 +6,7 @@ import { PanelLayout, Widget } from '@lumino/widgets';
 import { checkingPaused, rebuildLabel } from './checking.js';
 import { afterCompletion } from './completion.js';
 import { type LeanMessage, markDiagnostics } from './diagnostics.js';
+import { firstLeanCell } from './language.js';
 
 interface Proof {
   goals: string[] | null;
@@ -309,7 +310,8 @@ export class ProofView extends Widget {
         code,
         cursor_pos: Array.from(code.slice(0, cursor)).length,
         detail_level: 0 as const,
-        lean_cell_id: this.cell.model.id
+        lean_cell_id: this.cell.model.id,
+        lean_first_cell: code.includes('import') ? firstLeanCell(this.panel) === this.cell.model.id : undefined
       };
       const { content } = await kernel.requestInspect(request);
       if (!current() || (content.status === 'ok' && content.found === false)) return;

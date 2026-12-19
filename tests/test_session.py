@@ -322,3 +322,56 @@ def test_warm_run_all_keeps_cells_inside_their_namespace(lean):
     assert not lean.check("def answer := 43", "def").failed
     assert not lean.check("end Demo", "end").failed
     assert lean.check("#eval Demo.answer", "after").text() == "43"
+
+
+def test_imports_share_the_first_lean_cell(lean):
+    assert not lean.check("-- heading\n/- nested /- import Fake -/ -/", "intro").failed
+    imports = "-- modules\nimport Std\n/- another module -/\nimport Lean"
+    assert not lean.check(imports, "imports").failed
+    assert not lean.check("#check Std.HashMap", "check").failed
+    late = "-- text\n/- 𝔸 -/ import Init"
+    result = lean.check(late, "second")
+    assert result.failed and "first Lean cell" in result.text()
+    assert "Rebuild Lean Context Through This Cell" in result.text()
+    assert result.text().startswith("2:10: error:")
+    assert result.messages[0]["endColumn"] == 16
+    assert "second" not in lean.cells
+    assert not lean.check(imports, "imports").failed
+    assert "check" in lean.cells
+
+
+def test_import_before_declarations_in_the_same_cell(lean):
+    bad = lean.check("def n := 3\nimport Std", "first")
+    assert bad.failed and "first Lean cell" in bad.text()
+    assert bad.messages[0]["line"] == 2
+    assert not lean.cells
+    assert not lean.check("import Std\ndef n := 3", "first").failed
+
+
+def test_imports_ignore_lookalikes_and_reject_late_evaluations(lean, tmp_path):
+    assert lean.check("#eval 6 * 7", "evaluation").text() == "42"
+    marker = tmp_path / "side-effect"
+    bad = lean.check(f'import Std\n#eval IO.FS.writeFile "{marker}" "ran"', "late")
+    assert "first Lean cell" in bad.text()
+    assert not marker.exists()
+    text = '/- nested /- fake -/\nimport Fake\n-/\ndef name := r#"\nimport Std\n"#\n-- import Lean'
+    assert not lean.check(text, "text").failed
+    assert not lean.check('def «import» := "import Std"', "quoted").failed
+    assert "first Lean cell" in lean.check("meta import Std", "late", preview=True).text()
+
+
+def test_changing_imports_withdraws_the_old_environment_only_after_success(lean):
+    assert not lean.check("def base := 42", "first").failed
+    assert not lean.check("def other := 7", "other").failed
+    assert not lean.check("import Std", "first").failed
+    assert set(lean.cells) == {"first"}
+    assert not lean.check("def table : Std.HashMap Nat Nat := {}", "use").failed
+    assert lean.check("import MissingNotebookModule", "first").failed
+    assert not lean.check("#check table", "query").failed
+    assert not lean.check("import Init", "first").failed
+    assert set(lean.cells) == {"first"}
+    assert lean.check("#check Std.HashMap", "query").failed
+    assert not lean.check("import Std", "first").failed
+    assert not lean.check("#check Std.HashMap", "query").failed
+    assert not lean.check("-- removed import", "first").failed
+    assert lean.check("#check Std.HashMap", "query").failed

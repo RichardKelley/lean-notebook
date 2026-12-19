@@ -14,7 +14,7 @@ import { markDiagnostics, markExecution } from './diagnostics.js';
 import { History } from './history.js';
 import { configureHover } from './hover.js';
 import { editorFor, registerInput } from './input.js';
-import { registerLean } from './language.js';
+import { firstLeanCell, registerLean } from './language.js';
 import { PreviewQueue, ProofView, syncProofOutput, syncOutputLabel, watchEditorEntry } from './proof.js';
 import { Rebuild, registerRebuild } from './rebuild.js';
 
@@ -102,6 +102,22 @@ function setup(
     const kernel = sessionContext.session?.kernel;
     if (kernel?.name !== 'lean_proof' || observed.has(kernel)) return;
     observed.add(kernel);
+    // JupyterLab doesn't supply the cell's position. Add it at submission
+    // time, without writing transient layout information to the notebook.
+    // The anyMessage signal fires after the code has already been sent.
+    const execute = kernel.requestExecute;
+    const withPosition: typeof execute = (content, dispose, metadata) => {
+      const id = metadata?.cellId;
+      if (typeof id === 'string' && content.code.includes('import') &&
+          kernel === sessionContext.session?.kernel && notebook.widgets.some(c => c.model.id === id)) {
+        metadata = { ...metadata, leanFirstCell: firstLeanCell(panel) === id };
+      }
+      return execute.call(kernel, content, dispose, metadata);
+    };
+    kernel.requestExecute = withPosition;
+    panel.disposed.connect(() => {
+      if (kernel.requestExecute === withPosition) kernel.requestExecute = execute;
+    }, kernel);
     kernel.anyMessage.connect((_, { msg, direction }) => {
       if (kernel !== sessionContext.session?.kernel) return;
       if (direction === 'send' && msg.header.msg_type === 'execute_request' && 'code' in msg.content) {

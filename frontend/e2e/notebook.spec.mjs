@@ -389,3 +389,36 @@ test('stopping or editing during a rebuild leaves the remaining cells alone', as
   await expect(status).toContainText('Cells changed');
   expect(lab.traffic.executions).toHaveLength(3);
 });
+
+test('imports belong in the first Lean cell even when a later cell runs first', async ({ page, lab }) => {
+  await lab.open([
+    ['-- introductory note\n/- nested /- import Missing -/ -/'],
+    ['import Std\nimport Lean'],
+    ['import Init'],
+    ['#check Std.HashMap'],
+    ['example : True := by trivial', true]
+  ]);
+  const run = async index => {
+    await editEnd(page, lab.cell(index));
+    await page.keyboard.press('Control+Enter');
+  };
+  await run(2);
+  await expect(output(lab.cell(2))).toContainText('first Lean cell');
+  await run(1);
+  await run(3);
+  await expect(output(lab.cell(3))).toContainText('Std.HashMap');
+  await expect(output(lab.cell(3))).not.toContainText('Unknown');
+  await run(2);
+  await expect(output(lab.cell(2))).toContainText('Rebuild Lean Context Through This Cell');
+  await rebuildThrough(page, lab.cell(3));
+  await expect(page.locator('.lean-rebuild')).toContainText('Stopped at cell 3.');
+  await expect(page.locator('.lean-rebuild')).toContainText('first Lean cell');
+
+  await editEnd(page, lab.cell(1));
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('import Init');
+  await page.keyboard.press('Control+Enter');
+  await expect(lab.cell(3).locator('.lean-stale-label')).toBeVisible();
+  await run(3);
+  await expect(output(lab.cell(3))).toContainText('Unknown identifier');
+});
