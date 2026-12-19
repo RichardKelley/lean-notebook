@@ -212,6 +212,15 @@ class LeanKernel(Kernel):
     async def do_inspect(self, code, cursor_pos, detail_level=0, omit_sections=()):
         parent = self.get_parent()
         content = parent["content"]
+        if isinstance(term := content.get("lean_goal_info"), dict):
+            # Only inspect a reference from an existing live goal. This request
+            # must never update the Lean file or elaborate a notebook cell.
+            try:
+                info = self.lean.server.inspect_term(term.get("cell"), term.get("token"), term.get("index"))
+            except (OSError, KeyboardInterrupt):
+                info = None
+            return {"status": "ok", "found": bool(info), "data": {},
+                    "metadata": {"leanGoalInfo": info}}
         if isinstance(keys := content.get("lean_context"), list):
             # Reopening a tab can reconnect to a running kernel. Read its
             # existing declarations without starting Lean or checking source.
@@ -238,10 +247,12 @@ class LeanKernel(Kernel):
         try:
             with self._draft(parent) as cancel:
                 result = self.lean.check(code, cell_id, preview=True, cursor=cursor_pos, cancel=cancel,
-                                         first=content.get("lean_first_cell"))
+                                         first=content.get("lean_first_cell"),
+                                         interactive=content.get("lean_interactive") is True)
             metadata["leanDependencies"] = result.dependencies
             metadata["leanVersion"] = self.lean.server.version
             data = {
+                **(result.details or {}),
                 "goals": result.goals,
                 "messages": result.messages,
                 "committed": self.lean.committed(cell_id, code),

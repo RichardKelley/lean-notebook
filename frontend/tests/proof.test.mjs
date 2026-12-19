@@ -543,3 +543,84 @@ test('a stale preview stays visible and can be restored without running the proo
   await wait(200);
   assert.equal(kernel.requestInspect.mock.callCount(), 2);
 });
+
+function interactiveReply() {
+  const result = reply(['h : True\n⊢ True']);
+  result.content.data['application/vnd.lean.proof+json'].interactive = {
+    token: 'snapshot', goals: [{
+      hypotheses: [{ names: ['h'], type: 'True' }], prefix: '⊢ ', target: { index: 0, body: 'True' }
+    }]
+  };
+  return result;
+}
+
+test('late term inspection cannot replace a new selection or follow a cursor move', async t => {
+  const { kernel, view, move } = fixture(t, 'preview');
+  const delayed = Promise.withResolvers();
+  kernel.requestInspect.mock.mockImplementation(async request =>
+    request.lean_goal_info ? delayed.promise : interactiveReply());
+  view.preview();
+  await wait(220);
+  const term = view.node.querySelector('.lean-target .lean-term');
+  const info = view.node.querySelector('.lean-inspector');
+  term.click();
+  assert.deepEqual(kernel.requestInspect.mock.calls.at(-1).arguments[0].lean_goal_info,
+    { cell: 'proof', token: 'snapshot', index: 0 });
+  view.node.querySelector('.lean-hypothesis').click();
+  delayed.resolve({ content: { status: 'ok', metadata: { leanGoalInfo: { type: 'Prop' } } } });
+  await wait(0);
+  assert.equal(info.querySelector('pre').textContent, 'h : True');
+  term.click();
+  move(1);
+  await wait(0);
+  assert.equal(info.textContent, '');
+  term.click();
+  assert.equal(info.textContent, '');
+});
+
+test('the plain goal remains readable with missing or mismatched structured data', async t => {
+  const { kernel, view } = fixture(t, 'preview');
+  const result = interactiveReply();
+  result.content.data['application/vnd.lean.proof+json'].interactive.goals = [];
+  kernel.requestInspect.mock.mockImplementation(async () => result);
+  view.preview();
+  await wait(220);
+  assert.equal(view.node.querySelector('.lean-goal').textContent, 'h : True\n⊢ True');
+  assert.equal(view.node.querySelector('.lean-term'), null);
+});
+
+test('actions outside the cell, stale suggestions and old buttons cannot edit a proof', async t => {
+  const { kernel, view, edit, editor, cell } = fixture(t, 'preview');
+  const result = reply();
+  const original = cell.model.sharedModel.getSource();
+  const action = { title: 'Change tactic', from: original.indexOf('trivial'), to: original.length, insert: 'decide' };
+  result.content.data['application/vnd.lean.proof+json'].actions = [
+    action, { ...action, from: -1 }, { ...action, to: 40 }, { ...action, from: 24.5 }
+  ];
+  kernel.requestInspect.mock.mockImplementation(async () => result);
+  view.preview();
+  await wait(220);
+  const buttons = view.node.querySelectorAll('.lean-action button');
+  assert.equal(buttons.length, 1);
+  view.setStale('Rerun helper');
+  buttons[0].click();
+  assert.equal(editor.state.doc.toString(), original);
+  view.setStale();
+  edit(original + ' ');
+  assert.equal(view.node.querySelector('.lean-action'), null);
+  buttons[0].click();
+  assert.equal(editor.state.doc.toString(), original + ' ');
+});
+
+test('a refreshed proof remains interactive after the dependency change is consumed', async t => {
+  const { kernel, view } = fixture(t, 'preview');
+  view.preview();
+  await wait(215);
+  let needsRefresh = true;
+  kernel.requestInspect.mock.mockImplementation(async () => interactiveReply());
+  view.contextChanged(() => needsRefresh);
+  await wait(215);
+  needsRefresh = false;
+  view.node.querySelector('.lean-hypothesis').click();
+  assert.equal(view.node.querySelector('.lean-inspector pre').textContent, 'h : True');
+});

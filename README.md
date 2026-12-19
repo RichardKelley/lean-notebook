@@ -172,6 +172,40 @@ after `· exact h.2` in `swapAnd`, the panel shows **1 goal remaining** with tar
 Running the proof with a goal still open saves the remaining goals in the output.
 Click back in the editor to continue working.
 
+### Inspect a goal
+
+Click a hypothesis name or a term in a **Live** goal to see its type below the
+goals. For example, in `example (n : Nat) : n + 0 = n := by`, click `0` to see
+`0 : Nat` or the plus sign to inspect the sum. Use **Left** and **Right** to
+move between terms, including enclosing expressions, and **Enter** or **Space**
+to inspect one. **Escape** closes the result. Each proof has its own selection.
+Moving the proof cursor refreshes the goals and clears the selection.
+
+If Lean only supplies text, the goals are still readable. This includes remaining
+branches when the cursor is at the end of a completed branch. Saved notebook
+outputs stay plain text.
+
+### Apply a suggestion
+
+Try this in a **Proof** cell.
+
+```lean
+example (n : Nat) : n + 0 = n := by
+  simp?
+```
+
+When Lean offers a replacement, review the change and choose **Apply** to
+replace the tactic. The preview checks the new proof automatically. Use
+**Ctrl + Z** (**Cmd + Z** on macOS) to undo the edit. Run the cell as usual
+to make a theorem available to other cells.
+
+Suggestions can also come from `exact?` or a diagnostic such as an unused
+simp argument. Only single text edits within the current proof are offered.
+Edits that require a command, changes to another file or multiple replacements
+are skipped. Changing the source or cursor retires the previous suggestions.
+
+### Diagnostics and long proofs
+
 Lean underlines errors in red and warnings in gold. Hover over an underline to read the
 message. A small triangle marks a missing expression at the end of a cell. Editing clears
 the old marks immediately. In a **Proof** cell, goals update as you type. Live errors
@@ -523,6 +557,14 @@ CodeMirror displays cell-relative diagnostics from live inspections and executio
 tooltips use the existing messages. Type tooltips send a separate inspection request
 with `lean_hover_id` and query `textDocument/hover` only on matching source.
 
+With `lean_interactive` enabled, the kernel also asks Lean for interactive goals
+and local code actions. Lean RPC references stay in the kernel. A term inspection
+identifies the cell, goal snapshot and term index. This allows inspecting one
+proof after Lean has checked another. The kernel retains up to 16 goal snapshots.
+If a snapshot expires, move the cursor in that proof to request a fresh one.
+Action ranges are checked against the virtual document and converted to UTF-16
+offsets within the cell. CodeMirror applies a selected action in one transaction.
+
 - `make test` runs the real Lean and Jupyter tests, including the example notebook.
 - `LEAN_NOTEBOOK_TEST_TOOLCHAIN=leanprover/lean4:v4.37.0 uv run --locked pytest -q tests/test_project.py`
   runs the project and compatibility checks in temporary directories with a different Elan pin.
@@ -593,7 +635,8 @@ your own JupyterLab session open.
 Run `make test-compat` after the same browser setup to check the supported
 versions. The tests use the toolbar to create a Proof, open the Unicode picker
 with its shortcut, exercise **Ctrl+Enter** and **Shift+Enter**, and check the
-saved metadata after reopening. A separate test disables the extension in the
+saved metadata after reopening. They also apply and undo a Lean suggestion.
+A separate test disables the extension in the
 temporary server's configuration, runs a saved proof and checks the theorem in
 a later cell. Your JupyterLab settings are unchanged.
 
@@ -602,7 +645,8 @@ check editor focus, keyboard and toolbar execution, live goals, errors and corre
 clearing output, switching cell types, kernel restarts and Run All. They check
 context recovery, stopping a rebuild, saved results and stale
 results across edits, moves, insertion, deletion and undo, and observe kernel
-requests to detect unexpected checks and executions.
+requests to detect unexpected checks and executions. They exercise inspection across
+two live proofs and compare Code and Proof highlighting in light and dark themes.
 
 To repeat a single scenario after a build, run
 `npm --prefix frontend run test:e2e -- --grep "Run All" --repeat-each=3`.

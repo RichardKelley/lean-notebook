@@ -2,6 +2,7 @@ import {
   ensureSyntaxTree, type IndentContext, indentService, indentUnit, LanguageSupport, StreamLanguage
 } from '@codemirror/language';
 import { Prec } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
 import type { IEditorLanguageRegistry } from '@jupyterlab/codemirror';
 import type { NotebookPanel } from '@jupyterlab/notebook';
 
@@ -60,10 +61,36 @@ const leanIndent = indentService.of((context, pos) => {
   return indent + (opensBlock(code) ? unit : 0);
 });
 
+const declarations = new Set([
+  'theorem', 'lemma', 'def', 'abbrev', 'structure', 'class', 'instance', 'axiom',
+  'inductive', 'opaque', 'namespace', 'alias', 'constant', 'initialize'
+]);
+const keywords = new Set([
+  'example', 'where', 'deriving', 'extends', 'export', 'let', 'mut', 'rec', 'fun', 'have',
+  'show', 'if', 'then', 'else', 'match', 'with', 'import', 'prelude', 'open', 'section',
+  'end', 'universe', 'universes', 'variable', 'by', 'do', 'in', 'return', 'private',
+  'protected', 'public', 'noncomputable', 'set_option', 'attribute', 'local', 'scoped',
+  'unsafe', 'partial', 'mutual', 'termination_by', 'decreasing_by', 'include', 'omit',
+  'syntax', 'macro', 'macro_rules', 'elab', 'elab_rules', 'notation', 'infix', 'infixl',
+  'infixr', 'prefix', 'postfix', 'calc', 'from', 'suffices', 'finally', 'unless', 'for',
+  'while', 'repeat', 'try', 'catch', 'throw', 'break', 'continue', 'at', 'only', 'as'
+]);
+const tactics = new Set([
+  'intro', 'intros', 'apply', 'apply?', 'exact', 'exact?', 'rfl', 'rw', 'rwa', 'rewrite',
+  'erw', 'simp', 'simp?', 'simp_all', 'simp_all?', 'simpa', 'simpa?', 'dsimp', 'cases',
+  'casesm', 'rcases', 'rintro', 'induction', 'constructor', 'assumption', 'trivial',
+  'decide', 'native_decide', 'omega', 'aesop', 'aesop?', 'ring', 'ring_nf', 'linarith',
+  'nlinarith', 'norm_num', 'positivity', 'field_simp', 'gcongr', 'refine', 'refine\'',
+  'obtain', 'use', 'unfold', 'change', 'convert', 'specialize', 'generalize', 'revert',
+  'clear', 'rename_i', 'subst', 'ext', 'funext', 'congr', 'by_cases', 'by_contra',
+  'contradiction', 'exfalso', 'push_neg', 'split', 'left', 'right', 'case', 'next',
+  'all_goals', 'any_goals', 'first', 'focus', 'done', 'skip', 'grind', 'grind?', 'tauto'
+]);
+
 function createLanguage() {
   return StreamLanguage.define({
     name: 'lean',
-    startState: () => ({ depth: 0, stringEnd: '', raw: false }),
+    startState: () => ({ depth: 0, stringEnd: '', raw: false, attributes: 0, declaration: false }),
     token(stream, state) {
       if (!state.depth && !state.stringEnd && stream.match(/^(?:r#*)?"/)) {
         const opener = stream.current();
@@ -99,16 +126,44 @@ function createLanguage() {
       }
       if (stream.match(/^--.*/)) return 'comment';
       if (stream.eatSpace()) return null;
-      if (stream.match(/^«[^»]*(?:»|$)/)) return 'variableName';
-      if (stream.match(/^'(?:[^'\\]|\\.)'/u)) return 'string';
-      if (stream.match(/^#\w+/)) return 'meta';
-      if (stream.match(/^\d+/)) return 'number';
-      if (stream.match(/^(theorem|example|lemma|def|abbrev|structure|class|instance|axiom|inductive|where|deriving|let|fun|have|show|if|then|else|match|with|import|open|section|namespace|end|variable|by|do|in|return|private|noncomputable|set_option)\b/)) return 'keyword';
-      if (stream.match(/^(sorry|admit)\b/)) return 'invalid';
-      if (stream.match(/^(intro|intros|apply|exact|rfl|rw|simp|simpa|cases|induction|constructor|assumption|trivial|decide|omega|aesop|ring|refine|obtain|use|unfold)\b/)) return 'atom';
-      if (stream.match(/^[A-Z][\w']*/)) return 'typeName';
-      if (stream.match(/^[\p{L}_][\p{L}\p{N}_']*/u)) return 'variableName';
-      if (stream.match(/^(?:=>|:=|->|[∀∃→←↔∧∨=≠≤≥+*×])/)) return 'operator';
+      // Preserve the pending declaration name through namespace separators.
+      if (stream.match('.')) return null;
+      const declaring = state.declaration;
+      state.declaration = false;
+      if (stream.match('@[') || (state.attributes && stream.match('['))) {
+        state.attributes++;
+        return 'meta';
+      }
+      if (state.attributes && stream.match(']')) {
+        state.attributes--;
+        return 'meta';
+      }
+      if (stream.match(/^'(?:[^'\\]|\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|.))'/u)) return 'string';
+      if (stream.match(/^#[\w!?]+/)) return 'meta';
+      const projection = stream.string[stream.start - 1] === '.';
+      if (stream.match(projection ? /^\d+/ : /^(?:0[xX][\da-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)/)) return 'number';
+      // Scan whole Lean names before testing keywords. JS word boundaries
+      // would split exact?, simp_all', def₂ and Greek or accented suffixes.
+      if (stream.match(/^(?:«[^»]*(?:»|$)|[\p{L}_][\p{L}\p{M}\p{N}_'!?]*)/u)) {
+        const name = stream.current();
+        if (state.attributes) return 'attributeName';
+        const qualifier = stream.peek() === '.';
+        if (declaring) {
+          state.declaration = qualifier;
+          return 'variableName.definition';
+        }
+        if (!projection && !qualifier) {
+          if (declarations.has(name)) {
+            state.declaration = true;
+            return 'keyword';
+          }
+          if (keywords.has(name)) return 'keyword';
+          if (name === 'sorry' || name === 'admit') return 'invalid';
+          if (tactics.has(name)) return 'atom';
+        }
+        return /^\p{Lu}/u.test(name) ? 'typeName' : 'variableName';
+      }
+      if (stream.match(/^(?:<;>|<->|<-|=>|:=|->|::|==|!=|<=|>=|&&|\|\||\+\+|[·•⟨⟩∑∏∫∘:|+*/%^-]|\p{Sm})/u)) return 'operator';
       stream.next();
       return null;
     },
@@ -148,6 +203,8 @@ export function registerLean(registry: IEditorLanguageRegistry) {
     extensions: ['lean'],
     // Use the same Lean step for Enter, Tab and Backspace, even in a
     // notebook configured with JupyterLab's default four-space indentation.
-    support: new LanguageSupport(language, [Prec.high(indentUnit.of('  ')), leanIndent])
+    support: new LanguageSupport(language, [
+      Prec.high(indentUnit.of('  ')), leanIndent, EditorView.editorAttributes.of({ class: 'lean-language' })
+    ])
   });
 }

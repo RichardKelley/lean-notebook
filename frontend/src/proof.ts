@@ -6,6 +6,7 @@ import { PanelLayout, Widget } from '@lumino/widgets';
 import { checkingPaused, rebuildLabel } from './checking.js';
 import { afterCompletion } from './completion.js';
 import { type LeanMessage, markDiagnostics } from './diagnostics.js';
+import { element, Infoview, type Interactive, type LeanAction } from './infoview.js';
 import { firstLeanCell } from './language.js';
 
 interface Proof {
@@ -13,6 +14,8 @@ interface Proof {
   messages: LeanMessage[];
   blockedBy?: string[];
   needsRun?: boolean;
+  interactive?: Interactive;
+  actions?: LeanAction[];
 }
 
 // An unavailable declaration has no reference for Lean to resolve yet.
@@ -44,13 +47,6 @@ function liveProof({ goals, messages, blockedBy }: Proof) {
     }
   }
   return { goals: remaining.length ? remaining : goals, remaining: remaining.length > 0, diagnostics, rerun };
-}
-
-function element(tag: string, className: string, text = '') {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text;
-  return node;
 }
 
 // Keep Jupyter's native outputs for copy, collapse, save and export.
@@ -187,6 +183,7 @@ export class ProofView extends Widget {
   private readonly status = element('span', 'lean-status', 'Live');
   private diagnostics: LeanMessage[] = [];
   private readonly body = element('div', 'lean-body');
+  private readonly info: Infoview;
   private readonly resize = new ResizeObserver(() => this.revealProof());
   private timer?: number;
   private diagnosticsAfter = 0;
@@ -211,7 +208,8 @@ export class ProofView extends Widget {
     this.heading.setAttribute('aria-live', 'polite');
     const header = element('div', 'lean-header');
     header.append(this.heading, this.status);
-    this.node.append(header, this.body);
+    this.info = new Infoview(panel, cell);
+    this.node.append(header, this.body, this.info.inspector);
     const layout = cell.layout as PanelLayout;
     layout.insertWidget(layout.widgets.length - 1, this);
     cell.node.addEventListener('focusin', this.revealProof);
@@ -232,6 +230,7 @@ export class ProofView extends Widget {
     if (!updateStaleLabel(this.status, hint, rerun ? 'Run with Ctrl+Enter' : undefined)) return;
     this.toggleClass('lean-needs-run', rerun);
     this.toggleClass('lean-stale', !!reason);
+    if (reason) this.info.clear();
     markDiagnostics(this.cell, reason ? [] : this.diagnostics);
   }
 
@@ -285,6 +284,8 @@ export class ProofView extends Widget {
 
   private cancelCheck() {
     this.revision++;
+    this.info.clear();
+    this.body.querySelectorAll('.lean-action').forEach(node => node.remove());
     this.pending = false;
     this.queue.cancel(this.check);
     window.clearTimeout(this.timer);
@@ -335,7 +336,7 @@ export class ProofView extends Widget {
     if (this.isDisposed || !kernel || checkingPaused(this.panel) || (ready && !ready())) return;
     const revision = this.revision;
     const current = () => revision === this.revision && kernel === this.panel.sessionContext.session?.kernel &&
-      !checkingPaused(this.panel) && (!ready || ready());
+      !checkingPaused(this.panel);
     try {
       const code = this.cell.model.sharedModel.getSource();
       // A dependency update must preserve the displayed goal even at offset
@@ -347,10 +348,13 @@ export class ProofView extends Widget {
         cursor_pos: Array.from(code.slice(0, cursor)).length,
         detail_level: 0 as const,
         lean_cell_id: this.cell.model.id,
+        lean_interactive: true,
         lean_first_cell: code.includes('import') ? firstLeanCell(this.panel) === this.cell.model.id : undefined
       };
       const { content } = await kernel.requestInspect(request);
-      if (!current() || (content.status === 'ok' && content.found === false)) return;
+      // A successful refresh consumes the pending dependency change. Test
+      // readiness here, before checked() clears it, never on later clicks.
+      if (!current() || (ready && !ready()) || (content.status === 'ok' && content.found === false)) return;
       const result = content.status === 'ok'
         ? content.data['application/vnd.lean.proof+json'] as unknown as Proof | {error: string} | {manual: string}
         : undefined;
@@ -363,11 +367,12 @@ export class ProofView extends Widget {
       }
       this.cell.addClass('lean-live');
       this.previewCursor = cursor;
-      this.renderProof(result);
+      this.renderProof(result, code, () => current() && !this.hasClass('lean-stale') &&
+        !this.cell.isDisposed && this.cell.model.sharedModel.getSource() === code);
       this.checked?.(code, content.status === 'ok' ? content.metadata?.leanDependencies : undefined,
         unknownNames(code, result.messages));
     } catch (error) {
-      if (current()) {
+      if (current() && (!ready || ready())) {
         markDiagnostics(this.cell);
         this.node.dataset.state = 'error';
         this.heading.textContent = 'Check failed';
@@ -387,7 +392,7 @@ export class ProofView extends Widget {
     else show();
   }
 
-  private renderProof(proof: Proof) {
+  private renderProof(proof: Proof, code: string, current: () => boolean) {
     const previousGoal = this.body.querySelector('.lean-goal')?.textContent;
     const previousScroll = this.body.scrollTop;
     this.body.replaceChildren();
@@ -407,16 +412,36 @@ export class ProofView extends Widget {
         ? `${goals.length} goal${goals.length === 1 ? '' : 's'} ${remaining ? 'remaining' : 'at cursor'}`
         : hasError || warning ? 'Checking…' : goals ? 'No goals' : 'No tactic at cursor';
     }
-    for (const goal of goals ?? []) {
-      const pre = element('pre', 'lean-goal');
-      const target = goal.search(/^⊢/m);
-      if (target > 0) {
-        pre.append(goal.slice(0, target), element('span', 'lean-target', goal.slice(target)));
-      } else {
-        pre.textContent = goal;
+    if (!remaining && proof.interactive && proof.interactive.goals.length === goals?.length) {
+      this.info.render(this.body, proof.interactive, current);
+    } else {
+      for (const goal of goals ?? []) {
+        const pre = element('pre', 'lean-goal');
+        const target = goal.search(/^⊢/m);
+        if (target >= 0) {
+          pre.append(goal.slice(0, target), element('span', 'lean-target', goal.slice(target)));
+        } else {
+          pre.textContent = goal;
+        }
+        this.body.append(pre);
       }
-      this.body.append(pre);
     }
+    const showMessages = () => {
+      const actions = document.createDocumentFragment();
+      const suggestions = new Set<string>();
+      for (const action of proof.actions ?? []) {
+        const row = this.info.action(action, code, current);
+        if (!row) continue;
+        actions.append(row);
+        suggestions.add(action.insert);
+      }
+      // Suppress only a TryThis note fully represented by a visible edit.
+      this.renderDiagnostics(diagnostics.filter(d => {
+        const suggestion = d.severity === 3 && /^Try this:\s*(?:\[apply\]\s*)?(.+)$/s.exec(d.message);
+        return !suggestion || !suggestions.has(suggestion[1]);
+      }));
+      this.body.append(actions);
+    };
     // Show goals immediately. A partial tactic shouldn't turn the panel red
     // or add an underline while the user is still choosing a completion.
     if (hasError || warning) {
@@ -425,15 +450,15 @@ export class ProofView extends Widget {
         if (!goals?.length && !proof.blockedBy?.length && !rerun.length) {
           this.heading.textContent = hasError ? 'Lean error' : 'Check warnings';
         }
-        this.renderDiagnostics(diagnostics);
+        showMessages();
       });
     } else {
-      this.renderDiagnostics(diagnostics);
+      showMessages();
     }
 
     // Show the first conclusion beneath a long context, leaving as many
     // hypotheses as possible above it. Keep manual scrolling on refresh.
-    if (goals?.[0] === previousGoal) {
+    if (this.body.querySelector('.lean-goal')?.textContent === previousGoal) {
       this.body.scrollTop = previousScroll;
     } else {
       const first = this.body.firstElementChild;

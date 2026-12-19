@@ -65,7 +65,7 @@ function leanHover(panel: NotebookPanel, cell: CodeCell, languages: IEditorLangu
     // Bind the popup to the actual token. Lean's ranges for tactics can span
     // a whole proof, and h and the projection in h.2 have different types.
     const token = syntaxTree(state).resolveInner(pos, side);
-    if (!['variableName', 'typeName', 'atom', 'keyword', 'invalid'].includes(token.name) &&
+    if (!['variableName', 'variableName.definition', 'typeName', 'attributeName', 'atom', 'keyword', 'invalid'].includes(token.name) &&
         !(token.name === 'number' && token.from && state.sliceDoc(token.from - 1, token.from) === '.')) {
       return null;
     }

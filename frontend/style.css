@@ -389,3 +389,94 @@
   font: inherit;
   cursor: pointer;
 }
+
+.lean-case,
+.lean-hypothesis {
+  font-weight: 600;
+  color: var(--jp-brand-color0);
+}
+
+[data-jp-theme-light="false"] :is(.lean-case, .lean-hypothesis) {
+  color: #9dcaff;
+}
+
+.lean-term {
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.lean-term:is(:focus-visible, .lean-selected),
+.lean-term:hover:not(:has(.lean-term:hover)) {
+  background: color-mix(in srgb, var(--jp-brand-color1) 16%, transparent);
+  outline: 1px solid var(--jp-brand-color1);
+}
+
+.lean-inspector:not(:empty),
+.lean-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lean-inspector:not(:empty) {
+  border-top: 1px solid var(--jp-border-color2);
+  background: var(--jp-layout-color1);
+  padding: 6px 10px;
+  user-select: text;
+}
+
+.lean-inspector pre {
+  max-height: 16vh;
+  overflow: auto;
+}
+
+.lean-change {
+  min-width: 0;
+}
+
+.lean-proof button {
+  background: var(--jp-layout-color0);
+  border: 1px solid var(--jp-border-color1);
+  border-radius: 3px;
+  color: var(--jp-ui-font-color1);
+  font: inherit;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.lean-proof button:hover,
+.lean-proof button:focus-visible {
+  border-color: var(--jp-brand-color1);
+  background: var(--jp-layout-color2);
+}
+
+.lean-stale .lean-action {
+  display: none;
+}
+
+.lean-stale .lean-term {
+  cursor: text;
+  background: none;
+  outline: none;
+}
+
+/* Keep JupyterLab's token roles. Adjust the lower-contrast colors only in
+   Lean editors, including when the notebook switches theme at runtime. */
+[data-jp-theme-name="JupyterLab Light"] .cm-editor.lean-language {
+  --jp-mirror-editor-atom-color: #374ab5;
+  --jp-mirror-editor-comment-color: #386b68;
+  --jp-mirror-editor-meta-color: #8430a5;
+  --jp-mirror-editor-number-color: #006c36;
+  --jp-mirror-editor-keyword-color: #006d2f;
+}
+
+[data-jp-theme-name="JupyterLab Dark"] .cm-editor.lean-language {
+  --jp-mirror-editor-atom-color: #9dcaff;
+  --jp-mirror-editor-comment-color: #91bfb5;
+  --jp-mirror-editor-meta-color: #dfabff;
+  --jp-mirror-editor-def-color: #87d8ff;
+  --jp-mirror-editor-keyword-color: #84d697;
+  --jp-mirror-editor-number-color: #87d589;
+  --jp-mirror-editor-string-color: #ff9999;
+}

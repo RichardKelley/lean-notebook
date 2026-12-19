@@ -12,6 +12,7 @@ from threading import Event, RLock, Thread
 from time import monotonic
 from typing import BinaryIO
 
+from .interactive import Infoview, RpcExpired, code_actions
 from .project import Project, ServerError
 
 
@@ -66,8 +67,12 @@ class LeanServer:
         self._process = None
         self._write_lock = RLock()
         self._request_id = 0
+        self.infoview = None
 
     def _start(self):
+        if self.infoview:
+            self.infoview.closed.set()
+        self.infoview = Infoview(self)
         self.timeout = _timeout()
         self.version = self.project.version(self.timeout)
         command = self.project.command
@@ -154,6 +159,8 @@ class LeanServer:
                         self._diagnostics = report["diagnostics"]
             elif msg.get("id") == self._request_id:
                 if "error" in msg:
+                    if msg["error"].get("code") == -32900:
+                        raise RpcExpired(msg["error"]["message"])
                     if msg["error"].get("code") == -32601:
                         raise ServerError(self._unsupported(method))
                     raise ServerError(msg["error"]["message"])
@@ -219,6 +226,31 @@ class LeanServer:
             raise ServerError(self._unsupported("$/lean/plainGoal"))
         return self._diagnostics, goal["goals"]
 
+    def proof_details(self, cell, code, offset, position, goals, cancel):
+        # Both capabilities are optional. Keep plain goals/diagnostics even
+        # with a Lean version or project that doesn't provide one of them.
+        details = {}
+        for name, query in (
+            ("interactive", lambda: self.infoview.goals(cell, position, len(goals or []), cancel)),
+            ("actions", lambda: code_actions(self, position, code, offset, cancel)),
+        ):
+            try:
+                if result := query():
+                    details[name] = result
+            except ServerStopped:
+                raise
+            except (ServerError, KeyError, TypeError, ValueError, AttributeError):
+                pass
+        return details
+
+    def inspect_term(self, cell, token, index):
+        if (self.infoview and self._process and self._process.poll() is None
+                and isinstance(cell, str) and isinstance(token, str) and type(index) is int):
+            try:
+                return self.infoview.inspect(cell, token, index)
+            except (ServerError, KeyError, TypeError, ValueError, AttributeError):
+                return None
+
     def symbols(self, cancel: Event | None = None) -> list[dict]:
         def walk(symbols):
             for symbol in symbols:
@@ -268,6 +300,8 @@ class LeanServer:
     def close(self):
         # An interrupted check and Jupyter's control thread can both call close.
         with self._write_lock:
+            if self.infoview:
+                self.infoview.closed.set()
             process = self._process
             if process is None:
                 return

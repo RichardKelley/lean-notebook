@@ -193,9 +193,17 @@ def test_mathlib_project(monkeypatch):
         proof = ("theorem square_seed (x : ℝ) :\n"
                  "    (x + notebookSeed)^2 = x^2 + 2*x*notebookSeed + (notebookSeed : ℝ)^2 := by\n"
                  "  ring")
-        preview = request("inspect", "proof", proof, lean_cell_id="proof", cursor_pos=proof.index("by") + 2)
-        goals = preview["data"]["application/vnd.lean.proof+json"]["goals"]
+        preview = request("inspect", "proof", proof, lean_cell_id="proof", lean_interactive=True,
+                          cursor_pos=proof.index("by") + 2)
+        data = preview["data"]["application/vnd.lean.proof+json"]
+        goals = data["goals"]
         assert len(goals) == 1 and "notebookSeed" in goals[0]
+        interactive = data["interactive"]
+        target = interactive["goals"][0]["target"]
+        info = request("inspect", "proof", "", lean_goal_info={
+            "cell": "proof", "token": interactive["token"], "index": target["index"],
+        }, cursor_pos=0)
+        assert info["metadata"]["leanGoalInfo"]["type"] == "Prop"
         assert request("execute", "proof", proof)["execution_count"] == 2
         request("execute", "use", "#check square_seed")
 
@@ -686,3 +694,46 @@ def test_inserted_first_import_explains_kernel_recovery(kernel_request):
     message = result["content"]["evalue"]
     assert "Restart the kernel" in message and "Rebuild Lean Context Through This Cell" in message
     assert kernel_request("execute", cell="read", code="#check old")["content"]["status"] == "ok"
+
+
+def test_interactive_goals_across_drafts_and_code_actions(kernel_request):
+    def rich(cell, code, cursor=None):
+        reply = kernel_request("inspect", code=code, lean_cell_id=cell, lean_interactive=True,
+                               cursor_pos=len(code) if cursor is None else cursor)
+        return reply["content"]["data"]["application/vnd.lean.proof+json"]
+
+    def inspect(cell, token, index):
+        reply = kernel_request("inspect", code="", cursor_pos=0, lean_goal_info={
+            "cell": cell, "token": token, "index": index
+        })
+        return reply["content"]["metadata"]["leanGoalInfo"]
+
+    assert kernel_request("execute", cell="previous", code="def a := 0")["content"]["status"] == "ok"
+    source = "example (P Q : Prop) (h : P ∧ Q) : Q ∧ P := by\n  constructor"
+    result = rich("a", source)
+    assert not result.get("actions")
+    token = result["interactive"]["token"]
+    left, right = result["interactive"]["goals"]
+    assert (left["case"], right["case"]) == ("left", "right")
+    assert left["hypotheses"][-1]["names"] == ["h"]
+    assert left["target"]["body"] == "Q"
+    i = left["target"]["index"]
+    rich("b", "example : True := by")
+    assert inspect("b", token, i) is None
+    assert inspect("a", token, i)["type"] == "Prop"
+    earlier = rich("a", source, source.index("\n"))["interactive"]
+    assert len(earlier["goals"]) == 1
+    assert inspect("a", token, i) is None
+    assert "interactive" not in preview(kernel_request, source)
+    assert rich("a", "#eval 42")["manual"]
+    assert inspect("a", earlier["token"], 0) is None
+    solved = rich("a", source + "\n  · exact h.2\n  · exact h.1")
+    assert solved["goals"] == [] and "interactive" not in solved
+
+    tactic = "example (n : Nat) : n + 0 = n := by\n  simp?"
+    suggested = rich("s", tactic)
+    action = next(a for a in suggested["actions"] if "Nat.add_zero" in a["insert"])
+    assert tactic[action["from"]:action["to"]] == "simp?"
+    assert rich("s", tactic[:action["from"]] + action["insert"])["goals"] == []
+    unused = rich("s", tactic.replace("simp?", "simp [Nat.add_zero, Nat.one_mul]"))
+    assert any(a["insert"] == "simp [Nat.add_zero]" for a in unused["actions"])

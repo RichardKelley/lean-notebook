@@ -90,8 +90,13 @@ export const test = base.extend({
         async savedNotebook() {
           return JSON.parse(await readFile(join(root, path)));
         },
-        async open(exercises, { lake = false, kernelOnly = false } = {}) {
+        async open(exercises, { lake = false, kernelOnly = false, dark = false } = {}) {
           path = exercises ? 'Exercises.ipynb' : 'Lean.ipynb';
+          if (dark) {
+            const settings = join(temp, 'settings', '@jupyterlab', 'apputils-extension');
+            await mkdir(settings, { recursive: true });
+            await writeFile(join(settings, 'themes.jupyterlab-settings'), JSON.stringify({ theme: 'JupyterLab Dark' }));
+          }
           if (kernelOnly) {
             // JupyterLab reads this server's private config when serving the page.
             const config = join(temp, 'config', 'labconfig');

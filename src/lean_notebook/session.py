@@ -45,6 +45,7 @@ class Result:
     remaining: tuple[str, ...] = ()
     blocked_by: tuple[str, ...] = ()
     dependencies: tuple[str, ...] = ()
+    details: dict | None = None
 
     @property
     def failed(self):
@@ -426,9 +427,13 @@ class Session:
         return start, end, {name: matches[name] for name in sorted(matches, key=rank)[:200]}
 
     def check(self, code: str, cell_id: str | None, *, preview=False, proof=False, cursor=None,
-              cancel: Event | None = None, first: bool | None = None) -> Result:
+              cancel: Event | None = None, first: bool | None = None, interactive=False) -> Result:
         effects = evaluations(code)
         key = cell_id or str(uuid4())
+        # An explicit run or a draft containing #eval also retires the
+        # previous goal, even though it won't request another snapshot.
+        if self.server.infoview:
+            self.server.infoview.discard(key)
         start = import_position(code, effects)
         if start is not None:
             if problem := self._import_problem(key, code, start, first):
@@ -485,6 +490,8 @@ class Session:
             if diagnostic.get("code") == "lean.unknownIdentifier":
                 messages[-1]["code"] = diagnostic["code"]
         result = Result(goals, messages)
+        if preview and interactive and position is not None:
+            result.details = self.server.proof_details(key, code, offset, position, goals, cancel)
         if result.failed:
             self._classify(result, key, code, proof or preview)
         try:

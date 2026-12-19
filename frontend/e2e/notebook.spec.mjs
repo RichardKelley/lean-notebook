@@ -698,3 +698,98 @@ test('imports belong in the first Lean cell even when a later cell runs first', 
   await run(3);
   await expect(output(lab.cell(3))).toContainText('Unknown identifier');
 });
+
+test('inspect hypotheses and terms across two live proofs without running them', async ({ page, lab }) => {
+  const source = 'example (P Q : Prop) (h : P ∧ Q) : Q ∧ P := by\n  constructor';
+  await lab.open([[source, true], ['example (n : Nat) : n + 0 = n := by', true]]);
+  const first = lab.cell(0);
+  const second = lab.cell(1);
+  await editEnd(page, first);
+  const goals = first.locator('.lean-goal');
+  await expect(goals).toHaveCount(2);
+  await expect(goals.locator('.lean-case')).toHaveText(['case left', 'case right']);
+  await expect(goals.locator('.lean-target')).toHaveText(['⊢ Q', '⊢ P']);
+  await editEnd(page, second);
+  await expect(second.locator('.lean-target')).toHaveText('⊢ n + 0 = n');
+  await second.locator('.lean-target .lean-term').filter({ hasText: /^0$/ }).click();
+  await expect(second.locator('.lean-inspector pre')).toHaveText('0 : Nat');
+
+  const info = first.locator('.lean-inspector pre');
+  await goals.first().locator('.lean-hypothesis').filter({ hasText: /^h$/ }).click();
+  await expect(info).toHaveText('h : P ∧ Q');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  await expect(info).toHaveText('P ∧ Q : Prop');
+  await page.keyboard.press('Escape');
+  await expect(info).toHaveCount(0);
+  await expect(second.locator('.lean-inspector pre')).toHaveText('0 : Nat');
+  await editEnd(page, first);
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('End');
+  await expect(goals).toHaveCount(1);
+  await expect(goals.locator('.lean-target')).toHaveText('⊢ Q ∧ P');
+  await expect(editor(first).locator('.cm-line')).toHaveText(source.split('\n'));
+  expect(lab.traffic.executions).toEqual([]);
+});
+
+test('apply a Lean suggestion as one undoable edit and refresh the goals', { tag: '@compat' }, async ({ page, lab }) => {
+  const source = 'example (n : Nat) : n + 0 = n := by\n  simp?';
+  await lab.open([[source, true]]);
+  const proof = lab.cell(0);
+  await editEnd(page, proof);
+  const tactic = editor(proof).locator('.cm-line').last();
+  const action = proof.locator('.lean-action');
+  await expect(action).toContainText('simp? → simp only [Nat.add_zero]');
+  await expect(proof.locator('.lean-diagnostic')).toHaveCount(0);
+  await expect(tactic).toHaveText('simp?');
+  await action.getByRole('button', { name: 'Apply' }).click();
+  await expect(tactic).toHaveText('simp only [Nat.add_zero]');
+  await expect(editor(proof)).toBeFocused();
+  await expect.poll(() => lab.traffic.previews.length).toBeGreaterThan(1);
+  await expect(title(proof)).toHaveText('No goals');
+  await expect(action).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(tactic).toHaveText('simp?');
+  await expect(action).toHaveCount(1);
+  expect(lab.traffic.executions).toEqual([]);
+});
+
+for (const dark of [false, true]) {
+  const theme = dark ? 'JupyterLab Dark' : 'JupyterLab Light';
+  test('Code and Proof highlighting stays readable in ' + theme, async ({ page, lab }) => {
+    const source = '@[simp] theorem ex₂ (n : Nat) : n + 0 = n := by\n  /- nested /- by -/ -/\n  simp?';
+    await lab.open([[source], [source, true]], { dark });
+    await expect(page.locator('body')).toHaveAttribute('data-jp-theme-name', theme);
+    const styles = cell => editor(cell).evaluate(node => {
+      function luminance(rgb) {
+        const [r, g, b] = rgb.match(/\d+/g).slice(0, 3).map(n => n / 255)
+          .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      }
+      let parent = node;
+      while (getComputedStyle(parent).backgroundColor === 'rgba(0, 0, 0, 0)') parent = parent.parentElement;
+      const bg = luminance(getComputedStyle(parent).backgroundColor);
+      return Object.fromEntries([...node.querySelectorAll('.cm-line span')].map(span => {
+        const color = getComputedStyle(span).color;
+        const fg = luminance(color);
+        return [span.textContent, { color, ratio: (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05) }];
+      }));
+    });
+    await expect(editor(lab.cell(0)).locator('span').filter({ hasText: /^simp\?$/ })).toBeVisible();
+    const colors = await styles(lab.cell(0));
+    expect(await styles(lab.cell(1))).toEqual(colors);
+    for (const token of ['simp', 'theorem', 'ex₂', '0', ':=', '/- nested /- by -/ -/', 'simp?']) {
+      expect(colors[token]?.ratio, token).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(colors['simp?'].color).not.toBe(colors.theorem.color);
+    expect(colors['ex₂'].color).not.toBe(colors.theorem.color);
+    for (const cell of [lab.cell(0), lab.cell(1)]) {
+      await editEnd(page, cell);
+      await page.keyboard.insertText('\n/- unfinished\n  exact?');
+      const last = editor(cell).locator('.cm-line').last();
+      await expect(last.locator('span').first()).toHaveCSS('color', colors['/- nested /- by -/ -/'].color);
+      await page.keyboard.insertText(' -/\n  exact?');
+      await expect(last.locator('span').last()).toHaveCSS('color', colors['simp?'].color);
+    }
+  });
+}
