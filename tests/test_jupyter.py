@@ -1,5 +1,7 @@
+from contextlib import contextmanager
 import os
 from pathlib import Path
+from shutil import copyfile
 from time import monotonic, sleep
 
 from jupyter_client.manager import run_kernel, start_new_kernel
@@ -33,14 +35,28 @@ def kernel_client():
         yield client
 
 
-@pytest.mark.parametrize("busy", [False, True], ids=["idle", "executing"])
-def test_graceful_kernel_shutdown(tmp_path, busy):
+@contextmanager
+def checked_kernel(tmp_path, **kwargs):
     # run_kernel forces a kill on exit, bypassing the normal shutdown request.
     log = tmp_path / "kernel.log"
     with log.open("wb") as stderr:
-        manager, client = start_new_kernel(kernel_name=KERNEL, stderr=stderr)
+        manager, client = start_new_kernel(kernel_name=KERNEL, stderr=stderr, **kwargs)
     process = manager.provisioner.process
     try:
+        yield client
+    finally:
+        client.stop_channels()
+        manager.shutdown_kernel()
+
+    errors = log.read_text(encoding="utf-8", errors="replace")
+    assert process.returncode == 0, errors
+    assert "broken pipe" not in errors.lower()
+    assert "Traceback" not in errors
+
+
+@pytest.mark.parametrize("busy", [False, True], ids=["idle", "executing"])
+def test_graceful_kernel_shutdown(tmp_path, busy):
+    with checked_kernel(tmp_path) as client:
         reply = client.execute_interactive("example : True := by trivial", timeout=20)
         assert reply["content"]["status"] == "ok"
         if busy:
@@ -49,14 +65,6 @@ def test_graceful_kernel_shutdown(tmp_path, busy):
                 msg = client.get_iopub_msg(timeout=10)
                 if msg["parent_header"].get("msg_id") == msg_id and msg["msg_type"] == "execute_input":
                     break
-    finally:
-        client.stop_channels()
-        manager.shutdown_kernel()
-
-    errors = log.read_text(errors="replace")
-    assert process.returncode == 0, errors
-    assert "broken pipe" not in errors.lower()
-    assert "Traceback" not in errors
 
 
 def test_busy_proofs_skip_old_drafts_and_preserve_execution_order(kernel_client, tmp_path):
@@ -144,6 +152,28 @@ def test_active_toolchain_reported_after_first_check(kernel_request):
     info = kernel_request("kernel_info")["content"]
     assert info["language_info"]["version"] == version
     assert version in info["banner"]
+
+
+def test_lake_notebook_in_path_with_spaces(tmp_path):
+    project = tmp_path / "Lean Project"
+    notebook_dir = project / "Lessons" / "Part One"
+    notebook_dir.mkdir(parents=True)
+    copyfile(Path(__file__).parents[1] / "lean-toolchain", project / "lean-toolchain")
+    (project / "lakefile.toml").write_text('name = "workbook"\n[[lean_lib]]\nname = "Tutorial"\n')
+    (project / "Tutorial.lean").write_text("def demoValue : Nat := 37\n")
+    with checked_kernel(tmp_path, cwd=str(notebook_dir)) as client:
+        request = _requester(client, timeout=60)
+        imported = request("execute", cell="imports", code="import Tutorial")
+        assert imported["content"]["status"] == "ok", imported["content"]
+        code = "theorem fromLibrary : demoValue = 37 := by\n  rfl"
+        goals = preview(request, code, code.index("by") + 2)
+        assert goals["goals"] == ["⊢ demoValue = 37"], goals
+        assert not goals["committed"]
+        result = request("execute", code=code)
+        assert result["content"]["execution_count"] == 2
+        assert execution_output(client, result).text.strip() == "No goals"
+        check = request("execute", cell="use", code="#check fromLibrary")
+        assert execution_output(client, check).text.strip() == "fromLibrary : demoValue = 37"
 
 
 def test_mathlib_project(monkeypatch):

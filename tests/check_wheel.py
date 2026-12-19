@@ -9,10 +9,13 @@ from jupyter_client.kernelspec import KernelSpecManager
 from jupyter_core.paths import jupyter_path
 from jupyterlab_server.config import get_federated_extensions
 
+import lean_notebook
+
 
 def check_wheel(path: Path):
     root = Path(__file__).resolve().parents[1]
     package = distribution("lean-notebook")
+    assert Path(lean_notebook.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
     assert package.metadata["License-Expression"] == "BSD-3-Clause"
     assert package.read_text("licenses/LICENSE") == (root / "LICENSE").read_text()
     with ZipFile(path) as wheel:

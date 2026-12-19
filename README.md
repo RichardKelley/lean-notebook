@@ -539,6 +539,7 @@ with `lean_hover_id` and query `textDocument/hover` only on matching source.
 - `make test-e2e` rebuilds the extension and runs the [JupyterLab browser tests](#jupyterlab-browser-tests).
 - `make test-compat` builds one wheel and checks it in two temporary environments
   with JupyterLab 4.5.0 and the newest compatible JupyterLab 4 release.
+- [Installed wheel tests](#installed-wheel-tests) check the kernel on Linux, Windows and macOS.
 - `make build` type-checks and rebuilds the installed extension after frontend edits.
   Refresh JupyterLab to load the new bundle. Use `make setup` after dependency changes.
 - Restart the kernel after Python edits. To verify the local installation, use
@@ -546,6 +547,33 @@ with `lean_hover_id` and query `textDocument/hover` only on matching source.
 
 See the [JupyterLab notebook actions](https://jupyterlab.readthedocs.io/en/stable/api/classes/notebook.NotebookActions-1.html)
 and [Lean LSP extensions](https://lean-lang.org/doc/api/Lean/Data/Lsp/Extra.html) for the APIs used here.
+
+### Installed wheel tests
+
+The [platform workflow](https://github.com/RichardKelley/lean-notebook/actions/workflows/platforms.yml) builds one wheel on
+Ubuntu, then installs that same file in fresh Python 3.12 environments on
+Ubuntu 24.04 (x64), Windows Server 2025 (x64) and macOS 15 (Apple silicon).
+Each runner uses the release in `lean-toolchain` (Lean 4.36.0) and reports the
+exact Python, JupyterLab and Lean versions in its log.
+
+The checks verify kernel and extension discovery, execute `Lean.ipynb`, and
+query a live goal from a notebook nested in a Lake project. The test runs the
+proof and checks its theorem in a later cell. Both the environment and project
+paths contain spaces. Shutdown is tested while idle and during execution.
+These are kernel and installation checks. The separate browser workflow tests
+the interactive JupyterLab interface on Ubuntu.
+
+To repeat the checks with [uv](https://docs.astral.sh/uv/) and Elan, download
+the workflow's `wheel` artifact and extract its single `.whl` file into
+`dist/`, or build it locally with `make dist`. From the checkout, run the
+same command in PowerShell or a POSIX shell.
+
+```sh
+uv run --no-project --python 3.12 tests/check_platform.py dist
+```
+
+The last argument can be any directory containing exactly one wheel.
+The temporary environment and project are removed when the checks finish.
 
 ### JupyterLab browser tests
 
