@@ -3,6 +3,7 @@ import type { ICommandPalette } from '@jupyterlab/apputils';
 import type { INotebookTracker, NotebookPanel } from '@jupyterlab/notebook';
 
 export const pauseKey = 'leanLiveCheckingPaused';
+export const rebuildLabel = 'Rebuild Lean Context Through This Cell';
 
 export function checkingPaused(panel: NotebookPanel) {
   return panel.content.model?.getMetadata(pauseKey) === true;

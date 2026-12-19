@@ -100,6 +100,8 @@ class LeanKernel(Kernel):
             metadata["leanDiagnostics"] = diagnostics
         if state := reply_content.pop("_lean_proof_state", None):
             metadata["leanProofState"] = state
+        if rebuilt := reply_content.pop("_lean_rebuild", None):
+            metadata["leanRebuild"] = rebuilt
         # A changed declaration can invalidate dependent cells. Notify their
         # live panels without evaluating any more Lean code.
         before = metadata.pop("_lean_before", ())
@@ -111,6 +113,11 @@ class LeanKernel(Kernel):
     async def do_execute(self, code, silent, store_history=True, user_expressions=None,
                          allow_stdin=False, *, cell_meta=None, cell_id=None):
         metadata = cell_meta or {}
+        # Rebuilds use a silent, empty execute request. A kernel without this
+        # protocol must never mistake the source for an ordinary evaluation.
+        rebuild = metadata.get("leanRebuild")
+        if silent and not code and isinstance(rebuild, dict):
+            return self._rebuild(rebuild)
         # Deletion retires hints about missing names, never committed state.
         self.lean.forget_pending(metadata.get("deletedCells", []))
         diagnostics = []
@@ -149,6 +156,22 @@ class LeanKernel(Kernel):
             self.send_response(self.iopub_socket, "stream", {"name": "stdout", "text": text + "\n"})
         return {**reply, "status": "ok", "payload": [], "user_expressions": {}}
 
+    def _rebuild(self, request):
+        reply = {"execution_count": self.execution_count}
+        try:
+            key, source = request.get("id"), request.get("source")
+            if not isinstance(key, str) or not key or not isinstance(source, str):
+                raise ServerError("Missing cell ID or source for Lean context rebuild.")
+            result = self.lean.rebuild(key, source, request.get("proof") is True)
+            if result is not None and result.failed:
+                raise ServerError(result.text())
+        except (ServerError, OSError, KeyboardInterrupt) as exc:
+            text = str(exc) or "Lean interrupted"
+            return {**reply, "status": "error", "ename": "LeanError", "evalue": text, "traceback": [text]}
+        return {**reply, "status": "ok", "payload": [], "user_expressions": {},
+                "_lean_rebuild": "skipped" if result is None else "restored",
+                "_lean_dependencies": result.dependencies if result else ()}
+
     async def do_complete(self, code, cursor_pos):
         parent = self.get_parent()
         content = parent["content"]
@@ -171,6 +194,13 @@ class LeanKernel(Kernel):
     async def do_inspect(self, code, cursor_pos, detail_level=0, omit_sections=()):
         parent = self.get_parent()
         content = parent["content"]
+        if isinstance(keys := content.get("lean_context"), list):
+            # Reopening a tab can reconnect to a running kernel. Read its
+            # existing declarations without starting Lean or checking source.
+            cells = self.lean.cells
+            current = [[key, cells[key].source, cells[key].dependencies]
+                       for key in keys if isinstance(key, str) and key in cells]
+            return {"status": "ok", "found": True, "data": {}, "metadata": {"leanContext": current}}
         hover_id = content.get("lean_hover_id")
         if hover_id:
             try:

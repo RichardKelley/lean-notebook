@@ -506,3 +506,57 @@ def test_changed_definition_withdraws_applied_proof(kernel_request):
     assert define(43)["metadata"]["leanInvalidated"] == ["proof"]
     result = preview(kernel_request, code)
     assert not result["committed"]
+
+
+def test_rebuild_inventory_and_failures_preserve_execution_state(kernel_request):
+    def rebuild(key, source):
+        return kernel_request("execute", code="", silent=True, store_history=False, cell=None,
+                              metadata={"leanRebuild": {"id": key, "source": source, "proof": True}})
+
+    def current():
+        reply = kernel_request("inspect", code="", cursor_pos=0, lean_context=["base", "proof", "io"])
+        return reply["content"]["metadata"]["leanContext"]
+
+    base = "def seed := 21"
+    proof = "theorem doubled : seed + seed = 42 := by rfl"
+    assert current() == []
+    assert rebuild("base", base)["metadata"]["leanRebuild"] == "restored"
+    checked = rebuild("proof", proof)
+    assert checked["content"]["execution_count"] == 0
+    assert checked["metadata"]["leanDependencies"] == ["base"]
+    assert current() == [["base", base, []], ["proof", proof, ["base"]]]
+
+    unfinished = rebuild("proof", proof.removesuffix(" rfl"))
+    assert unfinished["content"]["status"] == "error"
+    assert "1 goal remaining" in unfinished["content"]["evalue"]
+    invalid = rebuild("base", "def seed := missing")
+    assert invalid["content"]["status"] == "error"
+    assert "Unknown identifier" in invalid["content"]["evalue"]
+    assert current() == [["base", base, []], ["proof", proof, ["base"]]]
+    use = kernel_request("execute", cell="later", code="example : seed + seed = 42 := doubled")
+    assert use["content"]["status"] == "ok"
+    assert use["content"]["execution_count"] == 1
+    changed = rebuild("base", "def seed := 22")
+    assert set(changed["metadata"]["leanInvalidated"]) == {"proof", "later"}
+    assert current() == [["base", "def seed := 22", []]]
+
+
+def test_rebuild_skips_evaluations_and_stops_at_mixed_cells(kernel_request, tmp_path):
+    path = tmp_path / "counter"
+    action = f'IO.FS.withFile "{path}" .append fun h => h.putStrLn "tick"'
+
+    def rebuild(source):
+        return kernel_request("execute", code="", silent=True, store_history=False, cell=None,
+                              metadata={"leanRebuild": {"id": "io", "source": source}})
+
+    for prefix in ("#eval", "#eval!", "run_cmd", "run_elab", "run_meta"):
+        reply = rebuild(f"-- no rerun\n{prefix} do\n  {action}")
+        assert reply["metadata"]["leanRebuild"] == "skipped"
+    source = f'#eval {action}\ndef seed := 21'
+    assert "Run this cell explicitly" in rebuild(source)["content"]["evalue"]
+    assert rebuild(f'def seed := 21\n#eval {action}')["content"]["status"] == "error"
+    assert not path.exists()
+    assert kernel_request("execute", cell="io", code=source)["content"]["execution_count"] == 1
+    assert rebuild(source)["metadata"]["leanRebuild"] == "restored"
+    assert kernel_request("execute", code="example : seed = 21 := by rfl")["content"]["status"] == "ok"
+    assert path.read_text() == "tick\n"

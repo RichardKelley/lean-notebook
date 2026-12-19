@@ -108,7 +108,7 @@ hover over `h` in `h.2` to see `h : P ∧ Q`. Hover over `2` to inspect `And.rig
 Hover reads the document Lean has already checked. It never starts a proof preview,
 runs a cell or rebuilds context. If the current version is unavailable, run the
 **Code** cell or click into the **Proof** editor to update its preview. After a kernel
-restart, rerun the definitions you need.
+restart, [rebuild the definitions you need](#rebuild-lean-context).
 
 ## Indent Lean code
 
@@ -162,7 +162,7 @@ In a regular code cell, **Ctrl + Enter** runs the cell in place without changing
 A proof cell is a normal Jupyter code cell with `"leanProof": true` in its metadata.
 Opening the notebook or selecting a cell in command mode leaves the preview off.
 After clearing output or restarting the kernel, click in the proof or press **Enter**
-to preview it again. Rerun any definitions it needs after a restart.
+to preview it again. Restore any definitions it needs after a restart.
 The notebook stores the output from the last explicit execution.
 
 ## Control automatic checking
@@ -216,6 +216,32 @@ declaration there, rerun the matching `end` and subsequent cells.
 The example uses only the bundled Lean libraries. This project does not install
 Mathlib. Lean accepts `sorry` with a warning. Check warnings before treating a proof
 as finished.
+
+### Rebuild Lean context
+
+Opening a notebook never replays its cells. A gray **Saved** label means Jupyter
+kept the output but the current kernel hasn't confirmed that version of the cell.
+Reopening a tab connected to the same running kernel can recover that information
+without checking any Lean code.
+
+After a restart, right-click the last **Code** or **Proof** cell you want to restore
+and choose **Rebuild Lean Context Through This Cell**. The command is also in the
+command palette under **Lean**. For example, rebuild through the `swapAnd` proof in
+`Lean.ipynb`, then run `#check swapAnd` in the next cell. To resume an unfinished proof,
+rebuild through the preceding Code or Proof cell.
+
+The command checks the **current source**, including edits, in notebook order up to
+and including the selected cell. It reuses matching declarations in the running
+kernel and leaves saved outputs and execution counts alone. A progress bar appears
+below the toolbar. **Stop** lets the current cell finish, then ends the rebuild.
+JupyterLab selects the first cell with an error or unfinished proof and stops there.
+Earlier successes remain available.
+Fix the problem and repeat the command to continue.
+
+Rebuilding skips standalone `#eval`, `#eval!`, `run_cmd`, `run_elab` and `run_meta`
+commands. If a cell mixes evaluation with declarations, run it explicitly or split
+it into separate cells before continuing. As with live checking, use trusted
+notebooks because custom Lean code can perform IO during elaboration.
 
 ### Stale results
 
@@ -333,7 +359,8 @@ your own JupyterLab session open.
 
 The [Playwright tests](https://github.com/RichardKelley/lean-notebook/blob/main/frontend/e2e/notebook.spec.mjs)
 check editor focus, keyboard and toolbar execution, live goals, errors and corrections, theorem availability,
-clearing output, switching cell types, kernel restarts and Run All. They check stale
+clearing output, switching cell types, kernel restarts and Run All. They check
+context recovery, stopping a rebuild, saved results and stale
 results across edits, moves, insertion, deletion and undo, and observe kernel
 requests to detect unexpected checks and executions.
 

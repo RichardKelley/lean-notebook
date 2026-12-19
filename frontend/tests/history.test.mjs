@@ -141,7 +141,7 @@ test('Lean-resolved locals and names in comments or strings do not introduce inp
   assert.ok(history.reason('d', insert('def other := 3\n@[simp] theorem t : True := trivial')));
 });
 
-test('saved results follow the visible chain until checked, and restart retires them', () => {
+test('a restart distinguishes saved results from edits to the visible chain', () => {
   const history = new History();
   history.restored('c', book);
   history.restored('d', book);
@@ -154,8 +154,33 @@ test('saved results follow the visible chain until checked, and restart retires 
   assert.equal(history.reason('d', draft), undefined);
   history.executed('d', book.get('d'), draft, [], true);
   assert.equal(history.reason('d', book), undefined);
+  assert.equal(history.saved('d'), false);
   history.restart();
-  assert.ok(history.reason('d', book));
+  assert.equal(history.saved('d'), true);
+  assert.equal(history.reason('d', book), undefined);
+  assert.ok(history.reason('c', draft));
+});
+
+test('reconnecting only adopts matching kernel versions and their actual dependencies', () => {
+  const history = new History();
+  for (const key of book.keys()) history.restored(key, book);
+  history.reconnect([['a', 'def seed := 3', []], ['d', book.get('d'), []]], book);
+  assert.equal(history.saved('a'), true);
+  assert.equal(history.saved('b'), true);
+  assert.equal(history.saved('d'), false);
+  history.restart();
+  assert.equal(history.saved('d'), true);
+});
+
+test('rebuilding context preserves a stale output for a different source', () => {
+  const history = checked();
+  history.restart();
+  const edited = new Map(book).set('a', 'def seed := 8');
+  history.rebuilt('a', edited.get('a'), edited, [], []);
+  assert.match(history.reason('a', edited), /edited/);
+  assert.ok(history.reason('c', edited));
+  history.rebuilt('d', book.get('d'), edited, [], []);
+  assert.equal(history.saved('d'), false);
 });
 
 test('reopened proofs list prerequisite declarations before theorems that use them', () => {

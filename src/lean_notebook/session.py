@@ -170,6 +170,25 @@ class Session:
     def committed(self, key: str, code: str) -> bool:
         return key in self.cells and self.cells[key].source == code
 
+    def rebuild(self, key: str, code: str, proof: bool) -> Result | None:
+        """Restore one cell without replaying explicit evaluations or known declarations."""
+        if self.committed(key, code):
+            return Result(None, [], dependencies=self.cells[key].dependencies)
+        effects = evaluations(code)
+        if effects.commands:
+            # Never elaborate an evaluation to find its end. Skip standalone
+            # commands and ask for a normal run if declarations may be mixed in.
+            text = command_text(code)
+            heads = [line for line in text.splitlines() if line and not line[0].isspace()]
+            if (all(re.match(r"(#eval|run_cmd|run_elab|run_meta)\b", line) for line in heads)
+                    and not _AMBIENT.search(text) and not _HEADER.search(text)
+                    and not re.search(r"\b(def|theorem|lemma|abbrev|axiom|opaque|example)\b", text)):
+                return None
+            raise ServerError(
+                f"Run this cell explicitly or move {effects.commands[0][1]} to a separate cell."
+            )
+        return self.check(code, key, proof=proof)
+
     def forget_pending(self, keys: list[str]):
         for key in keys:
             self._pending.pop(key, None)

@@ -15,7 +15,8 @@ import { History } from './history.js';
 import { configureHover } from './hover.js';
 import { editorFor, registerInput } from './input.js';
 import { registerLean } from './language.js';
-import { PreviewQueue, ProofView, syncProofOutput, syncStaleOutput, watchEditorEntry } from './proof.js';
+import { PreviewQueue, ProofView, syncProofOutput, syncOutputLabel, watchEditorEntry } from './proof.js';
+import { Rebuild, registerRebuild } from './rebuild.js';
 
 function proofTarget(panel: NotebookPanel) {
   const { activeCell, selectedCells } = panel.content;
@@ -78,11 +79,20 @@ function setup(
         if (!(cell instanceof CodeCell)) continue;
         const id = cell.model.id;
         if (cell.model.outputs.length) history.restored(id, book);
-        syncStaleOutput(cell, cell.model.outputs.length ? history.reason(id, book) : undefined);
+        syncOutputLabel(cell, cell.model.outputs.length ? history.reason(id, book) : undefined,
+          !!cell.model.outputs.length && history.saved(id));
         live.get(cell)?.setStale(history.reason(id, book, true));
       }
     });
   }
+
+  const rebuild = new Rebuild(panel, history, sources, refreshResults, () => {
+    // Discard any preview (and its diagnostics) based on the old context.
+    live.forEach((view, cell) => {
+      markDiagnostics(cell);
+      view.dispose();
+    });
+  });
 
   // Capture what Jupyter actually submitted, including when the editor
   // changes before the reply arrives. A failed run never replaces published code.
@@ -110,7 +120,6 @@ function setup(
       refreshResults();
     }, panel);
   }
-  observeKernel();
 
   function configureEditor(cell: CodeCell) {
     const view = editorFor(cell);
@@ -129,7 +138,7 @@ function setup(
       const sync = () => {
         cell.toggleClass('lean-marked', enabled() && isProof(cell));
         syncProofOutput(cell);
-        if (!enabled()) syncStaleOutput(cell);
+        if (!enabled()) syncOutputLabel(cell);
         if (!enabled() || !isProof(cell)) {
           live.get(cell)?.dispose();
         }
@@ -167,6 +176,7 @@ function setup(
     refreshResults();
   }
   const reset = () => {
+    rebuild.reset();
     previews.reset();
     requests.clear();
     live.forEach(view => view.dispose());
@@ -182,6 +192,7 @@ function setup(
     if (oldValue) history.restart();
     observeKernel();
     reset();
+    void rebuild.reconnect();
   }, panel);
   sessionContext.statusChanged.connect((_, status) => {
     if (['restarting', 'autorestarting', 'dead'].includes(status)) {
@@ -204,6 +215,8 @@ function setup(
     }
   }, panel);
   syncCells();
+  observeKernel();
+  void rebuild.reconnect();
 
   function createView(cell: CodeCell, mode: 'preview' | 'run') {
     const view = new ProofView(panel, cell, previews, mode, (code, dependencies) => {
@@ -226,6 +239,8 @@ function setup(
   // but do not request a preview just because the cell executed.
   NotebookActions.executionScheduled.connect((_, { notebook: target, cell }) => {
     if (target !== notebook || !enabled() || !(cell instanceof CodeCell)) return;
+    // Do not interleave the rest of a rebuild with a new explicit run.
+    rebuild.stop();
     const editor = editorFor(cell);
     if (editor) closeCompletion(editor);
     markDiagnostics(cell);
@@ -250,6 +265,7 @@ function setup(
       live.get(event.cell)?.dispose();
     }
   }, panel);
+  return rebuild;
 }
 
 const plugin: JupyterFrontEndPlugin<void> = {
@@ -262,11 +278,12 @@ const plugin: JupyterFrontEndPlugin<void> = {
            settings: ISettingRegistry, toolbars: IToolbarWidgetRegistry, translator: ITranslator) {
     registerLean(languages);
     registerChecking(app, tracker, palette);
+    const rebuilds = registerRebuild(app, tracker, palette);
     registerCompletionKeys(app.commands, () => editorFor(tracker.activeCell));
     const cellTypes = registerCellTypes(toolbars, translator);
     const setupInput = registerInput(app, tracker, languages, extensions, palette, settings.load(plugin.id));
     const setupPanel = (panel: NotebookPanel) => {
-      setup(panel, app.commands, languages, () => cellTypes.get(panel)?.update());
+      rebuilds.set(panel, setup(panel, app.commands, languages, () => cellTypes.get(panel)?.update()));
       setupInput(panel);
     };
     tracker.widgetAdded.connect((_, panel) => setupPanel(panel));

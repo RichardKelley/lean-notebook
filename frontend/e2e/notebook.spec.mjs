@@ -171,6 +171,9 @@ test('reopened results distinguish independent proofs from transitive uses', asy
   await page.reload();
   await expect(output(lab.cell(2))).toHaveText('2');
   await expect(output(lab.cell(3))).toHaveText('No goals');
+  // Reloading the tab reattaches to the same kernel. No replay is needed.
+  await expect(lab.cell(3).locator('.lean-saved-label')).toHaveCount(0);
+  await expectQuiet(page, lab.traffic, [0, 5]);
   await editEnd(page, lab.cell(0));
   await page.keyboard.insertText(' -- edit');
   await expect(lab.cell(2).locator('.lean-stale-label')).toBeVisible();
@@ -300,4 +303,89 @@ test('stale markers follow notebook moves, insertions, deletion and undo', async
   await expect(label).toHaveCount(0);
   await expect(lab.cell(3).locator('.lean-stale-label')).toHaveCount(0);
   expect(lab.traffic.executions).toHaveLength(4);
+});
+
+async function rebuildThrough(page, cell) {
+  await prompt(cell).click({ button: 'right' });
+  await page.locator('.lm-Menu-itemLabel').filter({ hasText: /^Rebuild Lean Context Through This Cell$/ }).click();
+}
+
+test('rebuild restores a saved theorem after restart without running evaluations or replacing output', async ({ page, lab }) => {
+  await lab.open();
+  const proof = lab.cell(3);
+  const query = lab.cell(4);
+  const saved = cell => cell.locator('.lean-saved-label');
+  await expect(saved(proof)).toHaveText('Saved');
+  await saved(proof).hover();
+  await expect(page.getByRole('tooltip')).toContainText('Rebuild Lean Context Through This Cell');
+  await expectQuiet(page, lab.traffic, [0, 0]);
+
+  await lab.menu('Run', /^Run All Cells$/);
+  await expect(output(lab.cell(7))).toHaveText('No goals');
+  await expect(lab.cells.locator('.lean-saved-label')).toHaveCount(0);
+  const before = lab.traffic.session;
+  await lab.menu('Kernel', /^Restart Kernel…$/);
+  await page.locator('.jp-Dialog button.jp-mod-accept').click();
+  await expect.poll(() => lab.traffic.session).not.toBe(before);
+  await expect(saved(proof)).toBeVisible();
+  await expectQuiet(page, lab.traffic, [0, 8]);
+  await rebuildThrough(page, proof);
+  const status = page.locator('.lean-rebuild');
+  await expect(status).toContainText('Lean context rebuilt through cell 6.');
+  await expect(status).toContainText('Skipped 1 evaluation cell');
+  await expect(saved(proof)).toHaveCount(0);
+  await expect(output(proof)).toHaveText('No goals');
+  await expect(prompt(proof)).toContainText('[4]');
+  await expect(saved(query)).toBeVisible();
+  await expect(saved(lab.cell(1))).toBeVisible();
+  await expect(output(lab.cell(1))).toHaveText('42');
+  expect(lab.traffic.executions.slice(8)).toEqual(['', '', '', '']);
+
+  await editEnd(page, query);
+  await page.keyboard.press('Control+Enter');
+  await expect(prompt(query)).toContainText('[1]');
+  await expect(saved(query)).toHaveCount(0);
+  await expect(output(query)).toContainText('swapAnd (P Q : Prop)');
+  await editEnd(page, lab.cell(6));
+  await page.keyboard.press('Control+Enter');
+  await expect(output(lab.cell(6))).toContainText('Unknown identifier');
+});
+
+test('rebuild reports progress and stops on the first incomplete proof', async ({ page, lab }) => {
+  await lab.open([
+    ['def seed := 7'], ['theorem incomplete : True := by\n  sleep 750', true],
+    ['def later := 99'], ['#check seed'], ['#check later']
+  ]);
+  await rebuildThrough(page, lab.cell(2));
+  const status = page.locator('.lean-rebuild');
+  await expect(status.getByRole('progressbar')).toBeVisible();
+  await expect(status).toContainText('Stopped at cell 2. 1 goal remaining');
+  await expect(lab.cell(1)).toHaveClass(/jp-mod-active/);
+  expect(lab.traffic.executions).toEqual(['', '']);
+  for (const index of [3, 4]) {
+    await editEnd(page, lab.cell(index));
+    await page.keyboard.press('Control+Enter');
+  }
+  await expect(output(lab.cell(3))).toContainText('seed : Nat');
+  await expect(output(lab.cell(4))).toContainText('Unknown identifier');
+});
+
+test('stopping or editing during a rebuild leaves the remaining cells alone', async ({ page, lab }) => {
+  await lab.open([
+    ['theorem first : True := by\n  sleep 1000\n  trivial', true],
+    ['theorem second : True := by\n  sleep 1000\n  trivial', true],
+    ['def later := 99']
+  ]);
+  await rebuildThrough(page, lab.cell(2));
+  const status = page.locator('.lean-rebuild');
+  await status.getByRole('button', { name: 'Stop' }).click();
+  await expect(status).toContainText('Rebuild stopped after cell 1.');
+  expect(lab.traffic.executions).toHaveLength(1);
+
+  await rebuildThrough(page, lab.cell(2));
+  await expect(status).toContainText('Cell 2 of 3');
+  await editEnd(page, lab.cell(2));
+  await page.keyboard.insertText('0');
+  await expect(status).toContainText('Cells changed');
+  expect(lab.traffic.executions).toHaveLength(3);
 });

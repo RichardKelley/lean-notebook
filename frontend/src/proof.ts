@@ -3,7 +3,7 @@ import type { CodeCell } from '@jupyterlab/cells';
 import type { NotebookPanel } from '@jupyterlab/notebook';
 import { PanelLayout, Widget } from '@lumino/widgets';
 
-import { checkingPaused } from './checking.js';
+import { checkingPaused, rebuildLabel } from './checking.js';
 import { afterCompletion } from './completion.js';
 import { type LeanMessage, markDiagnostics } from './diagnostics.js';
 
@@ -51,9 +51,9 @@ export function syncProofOutput(cell: CodeCell) {
 
 // A native title may never appear. Keep the explanation attached to the
 // badge, but show it above the notebook's clipped and scrolling cell areas.
-function updateStaleLabel(label: HTMLElement, reason?: string) {
+function updateStaleLabel(label: HTMLElement, reason?: string, saved = false) {
   if (label.getAttribute('aria-description') === (reason ?? null)) return false;
-  label.textContent = reason ? 'Stale' : 'Live';
+  label.textContent = saved ? 'Saved' : reason ? 'Stale' : 'Live';
   if (!reason) {
     label.removeAttribute('aria-description');
     label.removeAttribute('tabindex');
@@ -86,21 +86,25 @@ function updateStaleLabel(label: HTMLElement, reason?: string) {
   return true;
 }
 
-export function syncStaleOutput(cell: CodeCell, reason?: string) {
-  if (!reason && !cell.hasClass('lean-stale-output')) return;
+export function syncOutputLabel(cell: CodeCell, reason?: string, saved = false) {
+  if (!reason && !saved && !cell.hasClass('lean-stale-output') && !cell.hasClass('lean-saved-output')) return;
   const wrapper = cell.node.querySelector('.jp-Cell-outputWrapper');
   if (!wrapper) return;
+  saved = saved && !reason;
   cell.toggleClass('lean-stale-output', !!reason);
-  let label = wrapper.querySelector<HTMLElement>('.lean-stale-label');
-  if (!reason) {
+  cell.toggleClass('lean-saved-output', saved);
+  let label = wrapper.querySelector<HTMLElement>('.lean-stale-label, .lean-saved-label');
+  if (!reason && !saved) {
     label?.remove();
     return;
   }
   if (!label) {
-    label = element('span', 'lean-stale-label');
+    label = element('span', '');
     wrapper.append(label);
   }
-  updateStaleLabel(label, reason);
+  label.className = saved ? 'lean-saved-label' : 'lean-stale-label';
+  updateStaleLabel(label, reason ??
+    `Saved output. This cell hasn’t been checked in the current kernel. Right-click and choose “${rebuildLabel}” to restore declarations.`, saved);
 }
 
 // A notebook can restore focus on load and after running a cell. Neither is

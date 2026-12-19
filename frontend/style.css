@@ -106,12 +106,13 @@
   font-size: var(--jp-ui-font-size0);
 }
 
-.jp-CodeCell.lean-stale-output > .jp-Cell-outputWrapper {
+.jp-CodeCell:is(.lean-stale-output, .lean-saved-output) > .jp-Cell-outputWrapper {
   position: relative;
 }
 
 /* Put the warning in Jupyter's output gutter, outside the saved output. */
-.lean-stale-label {
+.lean-stale-label,
+.lean-saved-label {
   position: absolute;
   top: 2px;
   left: 0;
@@ -120,10 +121,20 @@
 }
 
 .lean-stale-label,
+.lean-saved-label,
 .lean-proof.lean-stale .lean-status {
   color: var(--jp-warn-color0);
   font: 600 var(--jp-ui-font-size0) var(--jp-ui-font-family);
   cursor: help;
+}
+
+.lean-saved-label {
+  color: var(--jp-ui-font-color2);
+  font-weight: normal;
+}
+
+.lean-saved-output .jp-OutputArea-output {
+  --lean-state: var(--jp-ui-font-color2);
 }
 
 .lean-stale-hint {
@@ -340,4 +351,40 @@
   padding: 3px 6px;
   font: var(--jp-code-font-size)/1.5 var(--jp-code-font-family);
   white-space: pre;
+}
+
+.lean-rebuild {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--jp-border-color2);
+  background: var(--jp-layout-color1);
+  color: var(--jp-ui-font-color1);
+  font: var(--jp-ui-font-size1) var(--jp-ui-font-family);
+}
+
+.lean-rebuild progress {
+  width: 8em;
+  accent-color: var(--jp-brand-color1);
+}
+
+.lean-rebuild span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lean-rebuild-stopped span {
+  color: var(--jp-warn-color0);
+}
+
+.lean-rebuild button {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--jp-brand-color1);
+  font: inherit;
+  cursor: pointer;
 }

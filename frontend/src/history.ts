@@ -6,6 +6,7 @@ type Book = ReadonlyMap<string, string>;
 
 interface Check {
   code: string;
+  saved?: boolean;
   inputs: Map<string, string | undefined>;
   above: Map<string, string>;
   order: string[];
@@ -133,12 +134,43 @@ export class History {
 
   restored(id: string, layout: Book) {
     if (!this.outputs.has(id)) {
-      this.outputs.set(id, this.capture(id, layout.get(id)!, undefined, layout));
+      this.outputs.set(id, { ...this.capture(id, layout.get(id)!, undefined, layout), saved: true });
+    }
+  }
+
+  saved(id: string) {
+    return this.outputs.get(id)?.saved === true;
+  }
+
+  // A new tab can attach to an existing kernel. Only adopt its actual
+  // committed versions, never infer publication from an execution count.
+  reconnect(cells: unknown, layout: Book) {
+    if (!Array.isArray(cells) || !cells.every(row =>
+      Array.isArray(row) && typeof row[0] === 'string' && typeof row[1] === 'string')) return;
+    for (const [id, code] of cells) this.published.set(id, code);
+    for (const [id, code, dependencies] of cells) {
+      if (layout.get(id) === code && !this.reason(id, layout)) {
+        this.outputs.set(id, this.capture(id, code, dependencies, layout));
+      }
     }
   }
 
   executed(id: string, code: string, layout: Book, dependencies: unknown, success: boolean,
            invalidated: unknown) {
+    this.updateContext(id, code, layout, success, invalidated);
+    this.outputs.set(id, this.capture(id, code, dependencies, layout));
+  }
+
+  rebuilt(id: string, code: string, layout: Book, dependencies: unknown, invalidated: unknown) {
+    this.updateContext(id, code, layout, true, invalidated);
+    // A rebuild publishes declarations but doesn't replace output. An
+    // earlier result for different source must continue to say Stale.
+    if (!this.reason(id, layout)) {
+      this.outputs.set(id, this.capture(id, code, dependencies, layout));
+    }
+  }
+
+  private updateContext(id: string, code: string, layout: Book, success: boolean, invalidated: unknown) {
     const removed = ids(invalidated) ?? [];
     for (const key of removed) this.published.delete(key);
     if (success) this.published.set(id, code);
@@ -158,7 +190,6 @@ export class History {
         }
       }
     }
-    this.outputs.set(id, this.capture(id, code, dependencies, layout));
   }
 
   previewed(id: string, code: string, dependencies: unknown, layout: Book) {
@@ -172,7 +203,7 @@ export class History {
   restart() {
     this.previews.clear();
     this.published.clear();
-    for (const check of this.outputs.values()) check.withdrawn = true;
+    for (const check of this.outputs.values()) check.saved = true;
   }
 
   private rerunInputs(check: Check, current: Book) {
