@@ -38,6 +38,7 @@ class RebuildStatus extends Widget {
 
   constructor(private end: number) {
     super();
+    this.addClass('lean-operation');
     this.addClass('lean-rebuild');
     this.message.setAttribute('role', 'status');
     this.progress.max = end;

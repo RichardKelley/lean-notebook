@@ -15,6 +15,7 @@ import { History } from './history.js';
 import { configureHover } from './hover.js';
 import { editorFor, registerInput } from './input.js';
 import { firstLeanCell, registerLean } from './language.js';
+import { CheckProgress } from './progress.js';
 import { PreviewQueue, ProofView, syncProofOutput, syncOutputLabel, watchEditorEntry } from './proof.js';
 import { Rebuild, registerRebuild } from './rebuild.js';
 
@@ -41,6 +42,7 @@ function setup(
   const { content: notebook, sessionContext } = panel;
   const live = new Map<CodeCell, ProofView>();
   const previews = new PreviewQueue(panel);
+  const progress = new CheckProgress(panel);
   const history = new History();
   const enabled = () => sessionContext.session?.kernel?.name === 'lean_proof';
   // A notebook in a split workspace may be much shorter than the window.
@@ -104,6 +106,7 @@ function setup(
     const kernel = sessionContext.session?.kernel;
     if (kernel?.name !== 'lean_proof' || observed.has(kernel)) return;
     observed.add(kernel);
+    progress.observe(kernel);
     // JupyterLab doesn't supply the cell's position. Add it at submission
     // time, without writing transient layout information to the notebook.
     // The anyMessage signal fires after the code has already been sent.
@@ -195,6 +198,7 @@ function setup(
     refreshResults();
   }
   const reset = () => {
+    progress.reset();
     rebuild.reset();
     previews.reset();
     requests.clear();

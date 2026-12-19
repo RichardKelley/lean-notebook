@@ -48,6 +48,52 @@ test('opening Lean.ipynb is idle and Code cells retain normal execution', async 
   expect(lab.traffic.previews).toHaveLength(0);
 });
 
+test('a nested notebook imports a local Lake module for preview and execution', async ({ page, lab }) => {
+  await lab.open([
+    ['import Tutorial'], ['theorem fromLibrary : demoValue = 37 := by', true], ['#check fromLibrary']
+  ], { lake: true });
+  await editEnd(page, lab.cell(0));
+  await page.keyboard.press('Control+Enter');
+  await expect(page.locator('.lean-check-progress')).toContainText('Loading Lean imports');
+  await expect(prompt(lab.cell(0))).toContainText('[1]');
+  await expect(page.locator('.lean-check-progress')).toHaveCount(0);
+  await editEnd(page, lab.cell(1));
+  await expect(preview(lab.cell(1))).toContainText('⊢ demoValue = 37');
+  await page.keyboard.insertText(' rfl');
+  await expect(title(lab.cell(1))).toHaveText('No goals');
+  await page.keyboard.press('Shift+Enter');
+  await expect(output(lab.cell(1))).toHaveText('No goals');
+  await page.keyboard.press('Control+Enter');
+  await expect(output(lab.cell(2))).toContainText('fromLibrary : demoValue = 37');
+});
+
+test('cancel a slow check or live preview and keep earlier declarations', async ({ page, lab }) => {
+  await lab.open([
+    ['def seed := 42'], ['#eval IO.sleep 10000'],
+    ['example : True := by\n  sleep 10000\n  trivial', true], ['#eval seed']
+  ]);
+  const progress = page.locator('.lean-check-progress');
+  const cancel = progress.getByRole('button', { name: 'Cancel check' });
+  await editEnd(page, lab.cell(0));
+  await page.keyboard.press('Control+Enter');
+  await expect(prompt(lab.cell(0))).toContainText('[1]');
+  await editEnd(page, lab.cell(1));
+  await page.keyboard.press('Control+Enter');
+  await expect(progress).toContainText('Checking Lean cell');
+  await cancel.click();
+  await expect(output(lab.cell(1))).toContainText('Lean check cancelled');
+  await expect(progress).toHaveCount(0);
+  await editEnd(page, lab.cell(2));
+  await expect(progress).toContainText('Checking live proof');
+  await cancel.click();
+  await expect(preview(lab.cell(2))).toContainText('Lean check cancelled');
+  await expect(progress).toHaveCount(0);
+  await editEnd(page, lab.cell(3));
+  await page.keyboard.press('Control+Enter');
+  await expect(output(lab.cell(3))).toHaveText('42');
+  await expect(prompt(lab.cell(3))).toContainText('[3]');
+});
+
 const unfinished = `theorem swapAnd (P Q : Prop) (h : P ∧ Q) : Q ∧ P := by
   constructor
   · exact h.2`;

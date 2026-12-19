@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -118,17 +119,55 @@ def test_busy_proofs_skip_old_drafts_and_preserve_execution_order(kernel_client,
 
 @pytest.fixture
 def kernel_request(kernel_client):
+    return _requester(kernel_client)
+
+
+def _requester(kernel_client, timeout=20):
     # JupyterLab forwards cell metadata on execution. NotebookClient omits it.
     def request(kind, *, cell="proof", metadata=None, **content):
         msg = kernel_client.session.msg(kind + "_request", content, metadata={
             "cellId": cell, "leanProof": cell == "proof", **(metadata or {}),
         })
         kernel_client.shell_channel.send(msg)
-        reply = kernel_client.get_shell_msg(timeout=20)
+        reply = kernel_client.get_shell_msg(timeout=timeout)
         assert reply["parent_header"]["msg_id"] == msg["header"]["msg_id"]
         return reply
 
     return request
+
+
+def test_active_toolchain_reported_after_first_check(kernel_request):
+    assert kernel_request("kernel_info")["content"]["language_info"]["version"] == "4"
+    reply = kernel_request("execute", cell="code", code="#eval Lean.versionString")
+    version = reply["metadata"]["leanVersion"]
+    assert version.startswith("4.")
+    info = kernel_request("kernel_info")["content"]
+    assert info["language_info"]["version"] == version
+    assert version in info["banner"]
+
+
+def test_mathlib_project(monkeypatch):
+    """Opt in with the prepared example from the README. Never download Mathlib in CI."""
+    if not (root := os.getenv("LEAN_NOTEBOOK_MATHLIB_PROJECT")):
+        pytest.skip("Set LEAN_NOTEBOOK_MATHLIB_PROJECT to the prepared example directory")
+    monkeypatch.chdir(Path(root) / "Lessons" / "Algebra")
+    with run_kernel(kernel_name=KERNEL) as client:
+        send = _requester(client, timeout=180)
+
+        def request(kind, cell, code, **kwargs):
+            reply = send(kind, cell=cell, code=code, **kwargs)
+            assert reply["content"]["status"] == "ok", reply["content"]
+            return reply["content"]
+
+        request("execute", "imports", "import Mathlib\nimport MathInLean")
+        proof = ("theorem square_seed (x : ℝ) :\n"
+                 "    (x + notebookSeed)^2 = x^2 + 2*x*notebookSeed + (notebookSeed : ℝ)^2 := by\n"
+                 "  ring")
+        preview = request("inspect", "proof", proof, lean_cell_id="proof", cursor_pos=proof.index("by") + 2)
+        goals = preview["data"]["application/vnd.lean.proof+json"]["goals"]
+        assert len(goals) == 1 and "notebookSeed" in goals[0]
+        assert request("execute", "proof", proof)["execution_count"] == 2
+        request("execute", "use", "#check square_seed")
 
 
 def test_execution_and_preview_report_transitive_inputs(kernel_request):

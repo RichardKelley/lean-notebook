@@ -22,6 +22,9 @@ and the prebuilt extension together. You can use them without Node.js, npm or a
 separate registration step. If JupyterLab was already running, restart the server
 and refresh your browser.
 
+For local libraries and Mathlib, [open a notebook in a Lake project](#lake-and-mathlib).
+For the tested Lean releases, see [Toolchain compatibility](#toolchain-compatibility).
+
 To update, run `python -m pip install --upgrade lean-notebook`. To remove the
 kernel and extension, run `python -m pip uninstall lean-notebook` in the same
 environment. Lean and JupyterLab remain installed.
@@ -156,6 +159,24 @@ obsolete preview of the same proof. During an explicit run, JupyterLab holds the
 preview for each proof until the run finishes. Explicit runs keep their execution order.
 A slow check that is still current can delay other cells.
 
+After one second, the notebook shows what Lean is checking below the toolbar.
+Choose **Cancel check** or **Kernel → Interrupt Kernel** to interrupt it. A
+cancelled run shows an error in the cell. Cancelling a live preview leaves its
+saved output and execution count alone. During a rebuild, **Stop** waits for
+the current cell to finish, while **Cancel check** interrupts the current check.
+
+The timeout is **90 seconds per Lean server request**, including the wait for
+diagnostics. A cell can make several requests. For a slow first import or proof,
+set `LEAN_NOTEBOOK_TIMEOUT` to a positive number of seconds in the environment
+that starts JupyterLab. For example, in a POSIX shell run
+`LEAN_NOTEBOOK_TIMEOUT=300 jupyter lab`. In PowerShell, set
+`$env:LEAN_NOTEBOOK_TIMEOUT = "300"` before running `jupyter lab`.
+Start a fresh kernel to pick up the setting.
+
+After a cancellation, timeout or Lean server exit, the next check starts Lean
+again and restores the successful declarations from the running Jupyter kernel.
+Retry the cell when ready. Interrupting a check cannot undo IO that already ran.
+
 Choose **Code** to turn off proof mode and keep the source and last execution output.
 In a regular code cell, **Ctrl + Enter** runs the cell in place without changing its type.
 
@@ -211,9 +232,7 @@ Independent helpers remain available. An unchanged rerun preserves the other cel
 If a `namespace` or `section` spans several cells, a rerun stays inside that scope.
 After changing a declaration there, rerun the matching `end` and subsequent cells.
 
-The example uses only the bundled Lean libraries. This project does not install
-Mathlib. Lean accepts `sorry` with a warning. Check warnings before treating a proof
-as finished.
+Lean accepts `sorry` with a warning. Check warnings before treating a proof as finished.
 
 ### Imports
 
@@ -235,6 +254,112 @@ withdraws later declarations, so rebuild the cells that need them. A failed
 change leaves the last working context intact. Deleting or clearing the entire
 import cell leaves the running kernel unchanged. Restart and rebuild to remove
 its imports.
+
+### Lake and Mathlib
+
+Save the notebook anywhere inside a **trusted** Lake project and start a fresh
+kernel there. The kernel searches upward from its working directory (normally
+the notebook folder) for the nearest `lakefile.toml` or `lakefile.lean`.
+The first Lean request starts [`lake serve`](https://github.com/leanprover/lean4/blob/master/src/lake/Lake/CLI/Help.lean)
+in that project root. Relative paths used by Lean IO start there too. The
+virtual Lean file stays beside the notebook in memory. Without a Lake project
+the kernel runs `lean --server` in the notebook folder.
+
+Lake can run project code, fetch dependencies and build modules during checking.
+Opening a notebook alone does not start Lake. Restart the kernel if you move
+the notebook, change the project configuration or rebuild imported modules.
+The demo notebook uses Lean's bundled libraries. Install Mathlib in your Lake
+project separately.
+
+#### Try a local module with Mathlib
+
+In a new empty folder, create these three files.
+
+**`lean-toolchain`**
+
+```text
+leanprover/lean4:v4.36.0
+```
+
+**`lakefile.toml`**
+
+```toml
+name = "math_in_lean"
+
+[[lean_lib]]
+name = "MathInLean"
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.36.0"
+```
+
+**`MathInLean.lean`**
+
+```lean
+def notebookSeed : Nat := 11
+```
+
+Run these commands from the new project root. The initial download can be large.
+For an existing project, follow its setup instructions and keep its pinned manifest.
+
+```sh
+lean --version
+lake update
+lake exe cache get
+lake build MathInLean
+mkdir -p Lessons/Algebra
+jupyter lab
+```
+
+Create a **Lean 4 (proof cells)** notebook in `Lessons/Algebra` and execute this
+first **Code** cell.
+
+```lean
+import Mathlib
+import MathInLean
+```
+
+In a **Proof** cell, place the cursor just after `by` to see the goal. Move to
+the end of `ring` to see **No goals**.
+
+```lean
+theorem square_seed (x : ℝ) :
+    (x + notebookSeed)^2 = x^2 + 2*x*notebookSeed + (notebookSeed : ℝ)^2 := by
+  ring
+```
+
+Press **Shift+Enter**, then run `#check square_seed` in the next **Code** cell.
+
+If Lean cannot find a module, check the spelling and the dependencies in the
+nearest Lake file. Run `lake build MathInLean` for this local library or
+`lake build` for your project's default targets. For missing Mathlib artifacts,
+run `lake exe cache get` in the project root first. Resolve any Lake errors in
+the terminal, then restart the kernel and rerun the imports.
+
+### Toolchain compatibility
+
+Lean **4.36.0** (the repository pin) and **4.37.0** both passed execution,
+cell-relative diagnostics and goals at the cursor on macOS. The Mathlib example
+was tested with Lean and Mathlib **4.36.0**. Other Lean 4 releases are unverified.
+Run `#eval Lean.versionString` in a Code cell after your imports to see the
+running version. The kernel also reports it in kernel information after the
+first Lean check.
+
+If startup fails, run `lean --version` and, for projects, `lake --version`
+in the project root. Install Elan and put its binaries on the PATH used by
+JupyterLab. If Lean differs from the exact release pinned in `lean-toolchain`,
+check `ELAN_TOOLCHAIN`, `elan show` and PATH. Restart JupyterLab after changing
+its environment.
+
+The kernel needs Lean's `textDocument/waitForDiagnostics` and
+`textDocument/publishDiagnostics` with UTF-16 positions. Interactive proofs use
+`$/lean/plainGoal` and Lean's unsolved-goal diagnostic tag. Document symbols,
+highlights and folding ranges support dependency tracking and handling of
+evaluation commands. Hover and completion use the corresponding LSP requests.
+If a required request is unavailable, choose a tested toolchain compatible
+with your dependencies, rebuild the project and restart the kernel.
 
 ### Rebuild Lean context
 
@@ -357,7 +482,7 @@ command. An execution error cannot undo IO that already happened. See
 
 ## Development
 
-`src/lean_notebook` implements the Python kernel and keeps a single `lean --server` process.
+`src/lean_notebook` implements the Python kernel and manages one Lean language server.
 The extension in `frontend/src` listens for JupyterLab execution, edit and cursor events.
 It sends a debounced Jupyter inspection request with the cell ID. The kernel waits for Lean's
 diagnostics and queries `$/lean/plainGoal` at the cursor. These inspections leave Jupyter's
@@ -370,6 +495,11 @@ tooltips use the existing messages. Type tooltips send a separate inspection req
 with `lean_hover_id` and query `textDocument/hover` only on matching source.
 
 - `make test` runs the real Lean and Jupyter tests, including the example notebook.
+- `LEAN_NOTEBOOK_TEST_TOOLCHAIN=leanprover/lean4:v4.37.0 uv run --locked pytest -q tests/test_project.py`
+  runs the project and compatibility checks in temporary directories with a different Elan pin.
+- Set `LEAN_NOTEBOOK_MATHLIB_PROJECT` to the absolute path of the
+  [prepared example](#try-a-local-module-with-mathlib) to include the Mathlib
+  kernel test in `make test`. By default this test is skipped.
 - `uv run --locked pytest -q -k evaluation` checks explicit runs and uses temporary
   file counters to detect repeated IO during editing and context rebuilds.
 - `uv run --locked pytest -q -s -k busy_proofs` times two explicit runs and both

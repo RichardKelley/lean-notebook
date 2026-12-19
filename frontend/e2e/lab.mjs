@@ -86,16 +86,24 @@ export const test = base.extend({
         traffic,
         cells,
         cell: i => cells.nth(i),
-        async open(exercises) {
+        async open(exercises, { lake = false } = {}) {
+          let path = exercises ? 'Exercises.ipynb' : 'Lean.ipynb';
+          if (lake) {
+            await writeFile(join(root, 'lakefile.toml'), 'name = "workbook"\n[[lean_lib]]\nname = "Tutorial"\n');
+            // Make the first import long enough to see the progress indicator.
+            await writeFile(join(root, 'Tutorial.lean'), '#eval IO.sleep 2000\ndef demoValue : Nat := 37\n');
+            await mkdir(join(root, 'Lessons/Algebra'), { recursive: true });
+            path = 'Lessons/Algebra/' + path;
+          }
           if (exercises) {
             const notebook = JSON.parse(await readFile(join(root, 'Lean.ipynb')));
             notebook.cells = exercises.map(([source, proof], i) => ({
               cell_type: 'code', id: 'exercise-' + i, source,
               metadata: proof ? { leanProof: true } : {}, execution_count: null, outputs: []
             }));
-            await writeFile(join(root, 'Exercises.ipynb'), JSON.stringify(notebook));
+            await writeFile(join(root, path), JSON.stringify(notebook));
           }
-          await page.goto(url + 'lab/tree/' + (exercises ? 'Exercises.ipynb' : 'Lean.ipynb'));
+          await page.goto(url + 'lab/tree/' + path);
           await expect(page.locator('.jp-Notebook .lean-marked').first()).toBeVisible();
           await expect.poll(() => traffic.session).toBeTruthy();
         },

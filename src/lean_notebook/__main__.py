@@ -34,6 +34,21 @@ class LeanKernel(Kernel):
         self._draft_lock = Lock()
         self._drafts: dict[tuple[str, str, str], Draft] = {}
 
+    @property
+    def kernel_info(self):
+        info = super().kernel_info
+        # Querying kernel info (including opening a notebook) is passive.
+        if active := self.lean.server.version:
+            info["language_info"] = {**self.language_info, "version": active}
+            info["banner"] = f"Lean {active} • Live proof cells"
+        return info
+
+    def _failure(self, exc):
+        if isinstance(exc, KeyboardInterrupt):
+            self.lean.server.close()
+            return "Lean check cancelled. Previous successful declarations are still available."
+        return str(exc) or "Lean check failed."
+
     async def shell_channel_thread_main(self, msg):
         # ipykernel 7 receives messages here even while the shell is blocked
         # in Lean. Peek at the signed envelope without consuming it. Leave
@@ -91,6 +106,8 @@ class LeanKernel(Kernel):
         return metadata
 
     def finish_metadata(self, parent, metadata, reply_content):
+        if self.lean.server.version:
+            metadata["leanVersion"] = self.lean.server.version
         # Keep editor annotations out of saved notebook outputs.
         dependencies = reply_content.pop("_lean_dependencies", None)
         if dependencies is not None:
@@ -134,7 +151,7 @@ class LeanKernel(Kernel):
             diagnostics = [m for m in result.messages
                            if m["severity"] == 2 or (m["severity"] == 1 and not pending)]
         except (ServerError, OSError, KeyboardInterrupt) as exc:
-            text = str(exc) or "Lean interrupted"
+            text = self._failure(exc)
             failed = True
 
         reply = {"execution_count": self.execution_count, "_lean_diagnostics": diagnostics,
@@ -167,7 +184,7 @@ class LeanKernel(Kernel):
             if result is not None and result.failed:
                 raise ServerError(result.text())
         except (ServerError, OSError, KeyboardInterrupt) as exc:
-            text = str(exc) or "Lean interrupted"
+            text = self._failure(exc)
             return {**reply, "status": "error", "ename": "LeanError", "evalue": text, "traceback": [text]}
         return {**reply, "status": "ok", "payload": [], "user_expressions": {},
                 "_lean_rebuild": "skipped" if result is None else "restored",
@@ -223,6 +240,7 @@ class LeanKernel(Kernel):
                 result = self.lean.check(code, cell_id, preview=True, cursor=cursor_pos, cancel=cancel,
                                          first=content.get("lean_first_cell"))
             metadata["leanDependencies"] = result.dependencies
+            metadata["leanVersion"] = self.lean.server.version
             data = {
                 "goals": result.goals,
                 "messages": result.messages,
@@ -237,7 +255,7 @@ class LeanKernel(Kernel):
         except Superseded:
             return {"status": "ok", "found": False, "data": {}, "metadata": {}}
         except (ServerError, OSError, KeyboardInterrupt) as exc:
-            data = {"error": str(exc) or "Lean interrupted"}
+            data = {"error": self._failure(exc)}
         return {"status": "ok", "found": True, "metadata": metadata,
                 "data": {"application/vnd.lean.proof+json": data}}
 

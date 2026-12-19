@@ -1,17 +1,33 @@
 """A single, incremental Lean document over the language server's stdio channel."""
 
+from collections import deque
 import json
+import math
 import os
 from pathlib import Path
 from queue import Empty, Queue
+import signal
 import subprocess
 from threading import Event, RLock, Thread
 from time import monotonic
 from typing import BinaryIO
 
+from .project import Project, ServerError
 
-class ServerError(Exception):
-    pass
+
+class ServerStopped(ServerError):
+    """A check cannot proceed, even if it was requesting optional metadata."""
+
+
+def _timeout() -> float:
+    try:
+        seconds = float(os.environ.get("LEAN_NOTEBOOK_TIMEOUT", "90"))
+        if math.isfinite(seconds) and seconds > 0:
+            return seconds
+    except ValueError:
+        pass
+    raise ServerError("Set LEAN_NOTEBOOK_TIMEOUT to a positive number of seconds "
+                      "or unset it for the 90-second default, then restart the kernel.")
 
 
 class Superseded(Exception):
@@ -32,29 +48,45 @@ def _read_messages(stream: BinaryIO, inbox: Queue) -> None:
             body = stream.read(int(headers[b"content-length"]))
             inbox.put(json.loads(body))
     except (EOFError, OSError, ValueError, KeyError) as exc:
-        inbox.put(ServerError(str(exc)))
+        inbox.put(ServerStopped(str(exc)))
+
+
+def _read_errors(stream: BinaryIO, errors: deque[str]) -> None:
+    # Lake reports configuration failures on stderr. Drain it independently
+    # so a verbose build cannot stall the server or fill the notebook output.
+    for line in stream:
+        errors.append(line.decode(errors="replace").rstrip()[-500:])
 
 
 class LeanServer:
     def __init__(self):
-        self.uri = (Path.cwd() / "Notebook.lean").as_uri()
+        self.project = Project.discover(Path.cwd())
+        self.uri = (self.project.directory / "Notebook.lean").as_uri()
+        self.version: str | None = None
         self._process = None
         self._write_lock = RLock()
         self._request_id = 0
 
     def _start(self):
+        self.timeout = _timeout()
+        self.version = self.project.version(self.timeout)
+        command = self.project.command
         try:
             self._process = subprocess.Popen(
-                ["lean", "--server", "-Dserver.reportDelayMs=0"],
+                command, cwd=self.project.root,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 # Jupyter interrupts the kernel's process group before shutdown.
                 # Let the kernel close Lean and its worker together over LSP.
                 start_new_session=os.name == "posix",
             )
-        except FileNotFoundError as exc:
-            raise ServerError("Install Lean 4 and put lean on PATH, then restart JupyterLab.") from exc
+        except OSError as exc:
+            raise ServerError(f"Could not start {command[0]} in {self.project.root}. "
+                              f"Check `{command[0]} --version` and PATH, then restart JupyterLab.") from exc
         self._inbox = Queue()
+        self._errors = deque(maxlen=8)
+        Thread(target=_read_errors, args=(self._process.stderr, self._errors), daemon=True).start()
         Thread(target=_read_messages, args=(self._process.stdout, self._inbox), daemon=True).start()
         self._version = 0
         self._source = None
@@ -62,41 +94,56 @@ class LeanServer:
         self._diagnostics = []
         self._request("initialize", {
             "processId": os.getpid(),
-            "rootUri": Path.cwd().as_uri(),
+            "rootUri": self.project.root.as_uri(),
             "capabilities": {},
         })
         self._send(method="initialized", params={})
+
+    def _exit_error(self, method: str, cause: Exception) -> ServerStopped:
+        detail = "\n".join(self._errors)
+        return ServerStopped(f"Lean {self.version} server exited during {method}. "
+                             f"Check the toolchain in {self.project.root} and rerun the cell.\n"
+                             f"{detail or cause}")
 
     def _send(self, **message):
         body = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False).encode()
         with self._write_lock:
             if self._process is None:
-                raise ServerError("Lean server closed.")
+                raise ServerStopped("Lean server closed. Rerun the cell to restart Lean.")
             stream = self._process.stdin
-            stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
-            stream.flush()
+            try:
+                stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+                stream.flush()
+            except (OSError, ValueError) as exc:
+                raise self._exit_error(message.get("method", "a request"), exc) from exc
 
     def _request(self, method, params, cancel: Event | None = None):
         if cancel is not None and cancel.is_set():
             raise Superseded
         self._request_id += 1
         self._send(method=method, params=params, id=self._request_id)
-        deadline = monotonic() + 90
+        deadline = monotonic() + self.timeout
         while True:
             # Lean may finish a cancelled request asynchronously. The ID and
             # document version checks below keep late replies out of new work.
             if cancel is not None and cancel.is_set():
                 self._send(method="$/cancelRequest", params={"id": self._request_id})
                 raise Superseded
-            remaining = max(0, deadline - monotonic())
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                self.close()
+                raise ServerStopped(f"Lean timed out after {self.timeout:g} seconds ({method}). "
+                                    "Increase LEAN_NOTEBOOK_TIMEOUT before starting JupyterLab "
+                                    "for slow imports or proofs, then retry.")
             try:
-                msg = self._inbox.get(timeout=min(remaining, 0.025) if cancel is not None else remaining)
-            except Empty as exc:
-                if monotonic() < deadline:
-                    continue
-                raise ServerError(f"Timed out waiting for Lean ({method}).") from exc
+                # Bounded waits also let Jupyter interrupts reach the main
+                # thread on platforms where a blocking queue masks SIGINT.
+                msg = self._inbox.get(timeout=min(remaining, 0.025 if cancel is not None else 0.1))
+            except Empty:
+                continue
             if isinstance(msg, ServerError):
-                raise msg
+                self.close()
+                raise self._exit_error(method, msg) from msg
             if "method" in msg:
                 if "id" in msg:
                     # Server-initiated registration and UI refresh requests.
@@ -107,8 +154,15 @@ class LeanServer:
                         self._diagnostics = report["diagnostics"]
             elif msg.get("id") == self._request_id:
                 if "error" in msg:
+                    if msg["error"].get("code") == -32601:
+                        raise ServerError(self._unsupported(method))
                     raise ServerError(msg["error"]["message"])
                 return msg["result"]
+
+    def _unsupported(self, method: str) -> str:
+        return (f"Lean {self.version} does not support the required {method} request. "
+                "Check the project's lean-toolchain, use a compatible Lean 4 version "
+                "and restart the kernel.")
 
     def _update(self, source: str):
         if self._source == source:
@@ -157,7 +211,13 @@ class LeanServer:
     def check(self, source: str, position: dict | None, cancel: Event | None = None,
               *, rerun_from: str | None = None):
         goal = self._query(source, "$/lean/plainGoal", position, cancel, rerun_from=rerun_from)
-        return self._diagnostics, goal["goals"] if goal else None
+        if goal is None:
+            return self._diagnostics, None
+        if not isinstance(goal, dict) or not isinstance(goal.get("goals"), list) or not all(
+            isinstance(g, str) for g in goal["goals"]
+        ):
+            raise ServerError(self._unsupported("$/lean/plainGoal"))
+        return self._diagnostics, goal["goals"]
 
     def symbols(self, cancel: Event | None = None) -> list[dict]:
         def walk(symbols):
@@ -212,12 +272,22 @@ class LeanServer:
             if process is None:
                 return
             try:
+                if process.poll() is not None:
+                    return
                 self._send(method="shutdown", id=self._request_id + 1, params=None)
                 self._send(method="exit", params=None)
                 process.stdin.close()
                 process.wait(timeout=1)
-            except (OSError, subprocess.TimeoutExpired):
-                process.kill()
+            except (OSError, ServerStopped, subprocess.TimeoutExpired):
+                # lake serve owns a Lean server and its file workers. The
+                # private process group excludes the notebook kernel itself.
+                if os.name == "posix" and process.poll() is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except (PermissionError, ProcessLookupError):
+                        process.kill()
+                else:
+                    process.kill()
                 process.wait()
             finally:
                 self._process = None

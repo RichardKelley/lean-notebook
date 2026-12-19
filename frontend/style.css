@@ -354,7 +354,7 @@
   white-space: pre;
 }
 
-.lean-rebuild {
+.lean-operation {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -366,12 +366,12 @@
   font: var(--jp-ui-font-size1) var(--jp-ui-font-family);
 }
 
-.lean-rebuild progress {
+.lean-operation progress {
   width: 8em;
   accent-color: var(--jp-brand-color1);
 }
 
-.lean-rebuild span {
+.lean-operation span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -381,7 +381,7 @@
   color: var(--jp-warn-color0);
 }
 
-.lean-rebuild button {
+.lean-operation button {
   margin-left: auto;
   border: none;
   background: transparent;

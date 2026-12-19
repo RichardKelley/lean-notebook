@@ -7,7 +7,7 @@ from threading import Event
 from uuid import uuid4
 
 from .effects import command_text, evaluations, import_position, without_evaluations
-from .server import LeanServer, ServerError
+from .server import LeanServer, ServerError, ServerStopped
 
 
 # LSP CompletionItemKind values used by Lean. Lean represents theorems as
@@ -468,6 +468,8 @@ class Session:
             line, column = local(span["start"])
             end_line, end_column = local(span["end"])
             message = diagnostic["message"].rstrip()
+            if diagnostic["severity"] == 1 and start is not None:
+                message = self.server.project.import_hint(message)
             # Lean also catches an import after a declaration in the same cell.
             if message.startswith("invalid 'import' command"):
                 message = _IMPORT_PLACEMENT + (" " + _IMPORT_RECOVERY if before else "")
@@ -487,6 +489,8 @@ class Session:
             self._classify(result, key, code, proof or preview)
         try:
             result.dependencies, declarations = self._analyze(before, prefix, code, offset, cancel)
+        except ServerStopped:
+            raise
         except ServerError:
             # Reference data is optional. Preserve the result of this run
             # (including IO) and assume it used all of the preceding context.
