@@ -228,6 +228,8 @@ class LeanKernel(Kernel):
                 "messages": result.messages,
                 "committed": self.lean.committed(cell_id, code),
             }
+            if self.lean.needs_run(cell_id):
+                data["needsRun"] = True
             if result.manual:
                 data["manual"] = result.manual
             if result.blocked_by:

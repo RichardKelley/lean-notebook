@@ -81,18 +81,20 @@ function setup(
         if (cell.model.outputs.length) history.restored(id, book);
         syncOutputLabel(cell, cell.model.outputs.length ? history.reason(id, book) : undefined,
           !!cell.model.outputs.length && history.saved(id));
-        live.get(cell)?.setStale(history.reason(id, book, true));
+        live.get(cell)?.setStale(history.reason(id, book, true), history.available(id));
       }
     });
   }
 
-  const rebuild = new Rebuild(panel, history, sources, refreshResults, () => {
-    // Discard any preview (and its diagnostics) based on the old context.
-    live.forEach((view, cell) => {
-      markDiagnostics(cell);
-      view.dispose();
-    });
-  });
+  function refreshLive(affected: Set<string>) {
+    if (!affected.size || !enabled()) return;
+    for (const [cell, view] of live) {
+      const id = cell.model.id;
+      if (affected.has(id)) view.contextChanged(() => history.canRefresh(id, sources()));
+    }
+  }
+
+  const rebuild = new Rebuild(panel, history, sources, refreshResults, refreshLive);
 
   // Capture what Jupyter actually submitted, including when the editor
   // changes before the reply arrives. A failed run never replaces published code.
@@ -131,9 +133,10 @@ function setup(
       if (!request) return;
       requests.delete(msg.parent_header.msg_id);
       if (!('status' in msg.content) || (msg.content.status !== 'ok' && msg.content.status !== 'error')) return;
-      history.executed(request.id, request.code, request.book, msg.metadata.leanDependencies,
+      const affected = history.executed(request.id, request.code, request.book, msg.metadata.leanDependencies,
         msg.content.status === 'ok' && !msg.metadata.leanProofState, msg.metadata.leanInvalidated);
       refreshResults();
+      refreshLive(affected);
     }, panel);
   }
 
@@ -235,8 +238,8 @@ function setup(
   void rebuild.reconnect();
 
   function createView(cell: CodeCell, mode: 'preview' | 'run') {
-    const view = new ProofView(panel, cell, previews, mode, (code, dependencies) => {
-      history.previewed(cell.model.id, code, dependencies, sources());
+    const view = new ProofView(panel, cell, previews, mode, (code, dependencies, missing) => {
+      history.previewed(cell.model.id, code, dependencies, sources(), missing);
       refreshResults();
     });
     live.set(cell, view);

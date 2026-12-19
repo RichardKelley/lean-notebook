@@ -122,7 +122,7 @@
 
 .lean-stale-label,
 .lean-saved-label,
-.lean-proof.lean-stale .lean-status {
+.lean-proof:is(.lean-stale, .lean-needs-run) .lean-status {
   color: var(--jp-warn-color0);
   font: 600 var(--jp-ui-font-size0) var(--jp-ui-font-family);
   cursor: help;
@@ -157,6 +157,7 @@
 }
 
 .lean-proof.lean-stale,
+.lean-proof.lean-needs-run,
 .lean-stale-output .jp-OutputArea-output {
   --lean-state: var(--jp-warn-color1);
 }

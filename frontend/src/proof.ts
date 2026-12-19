@@ -12,6 +12,16 @@ interface Proof {
   goals: string[] | null;
   messages: LeanMessage[];
   blockedBy?: string[];
+  needsRun?: boolean;
+}
+
+// An unavailable declaration has no reference for Lean to resolve yet.
+// Use only the ranges Lean specifically marked as unknown identifiers.
+function unknownNames(code: string, messages: LeanMessage[]) {
+  const unknown = messages.filter(m => m.code === 'lean.unknownIdentifier' && m.line === m.endLine);
+  if (!unknown.length) return [];
+  const lines = code.split('\n');
+  return unknown.map(m => lines[m.line - 1]?.slice(m.column - 1, m.endColumn - 1)).filter(Boolean);
 }
 
 // A finished bullet can have no goals at the cursor while Lean still reports
@@ -19,17 +29,21 @@ interface Proof {
 function liveProof({ goals, messages, blockedBy }: Proof) {
   const diagnostics: LeanMessage[] = [];
   const remaining: string[] = [];
+  // Replace a cascade of unknown-name errors only when every error is
+  // accounted for. A typo alongside a withdrawn helper still needs attention.
+  const errors = messages.filter(m => m.severity === 1 && !m.unsolvedGoals);
+  const rerun = errors.every(m => m.rerun) ? [...new Set(errors.map(m => m.rerun))] : [];
   for (const m of messages) {
     // Already-running kernels may only provide the plain diagnostic text.
     if (m.unsolvedGoals ?? (m.severity === 1 && m.message.startsWith('unsolved goals\n'))) {
       if (!goals?.length) {
         remaining.push(...m.message.replace(/^unsolved goals\n/, '').split('\n\n'));
       }
-    } else if (!blockedBy?.length || m.severity !== 1) {
+    } else if ((!blockedBy?.length && !rerun.length) || m.severity !== 1) {
       diagnostics.push(m);
     }
   }
-  return { goals: remaining.length ? remaining : goals, remaining: remaining.length > 0, diagnostics };
+  return { goals: remaining.length ? remaining : goals, remaining: remaining.length > 0, diagnostics, rerun };
 }
 
 function element(tag: string, className: string, text = '') {
@@ -52,9 +66,9 @@ export function syncProofOutput(cell: CodeCell) {
 
 // A native title may never appear. Keep the explanation attached to the
 // badge, but show it above the notebook's clipped and scrolling cell areas.
-function updateStaleLabel(label: HTMLElement, reason?: string, saved = false) {
+function updateStaleLabel(label: HTMLElement, reason?: string, text = reason ? 'Stale' : 'Live') {
   if (label.getAttribute('aria-description') === (reason ?? null)) return false;
-  label.textContent = saved ? 'Saved' : reason ? 'Stale' : 'Live';
+  label.textContent = text;
   if (!reason) {
     label.removeAttribute('aria-description');
     label.removeAttribute('tabindex');
@@ -105,7 +119,8 @@ export function syncOutputLabel(cell: CodeCell, reason?: string, saved = false) 
   }
   label.className = saved ? 'lean-saved-label' : 'lean-stale-label';
   updateStaleLabel(label, reason ??
-    `Saved output. This cell hasn’t been checked in the current kernel. Right-click and choose “${rebuildLabel}” to restore declarations.`, saved);
+    `Saved output. This cell hasn’t been checked in the current kernel. Right-click and choose “${rebuildLabel}” to restore declarations.`,
+    saved ? 'Saved' : 'Stale');
 }
 
 // A notebook can restore focus on load and after running a cell. Neither is
@@ -178,12 +193,15 @@ export class ProofView extends Widget {
   private revision = 0;
   private executing: boolean;
   private cursor: number;
+  private previewCursor?: number;
+  private contextReady?: () => boolean;
   private pending = false;
+  private needsRun = false;
 
   constructor(
     private panel: NotebookPanel, private cell: CodeCell, private queue: PreviewQueue,
     mode: 'preview' | 'run' = 'run',
-    private readonly checked?: (code: string, dependencies: unknown) => void
+    private readonly checked?: (code: string, dependencies: unknown, missing: string[]) => void
   ) {
     super();
     this.executing = mode === 'run';
@@ -204,14 +222,27 @@ export class ProofView extends Widget {
     }, this);
   }
 
-  setStale(reason?: string) {
-    if (!updateStaleLabel(this.status, reason)) return;
+  setStale(reason?: string, available = false) {
+    // A rebuild can restore the declaration without closing this view.
+    if (available) this.needsRun = false;
+    const rerun = this.needsRun && !reason;
+    const hint = rerun
+      ? 'A dependency changed. Run this proof to make its declaration available to later cells.'
+      : reason;
+    if (!updateStaleLabel(this.status, hint, rerun ? 'Run with Ctrl+Enter' : undefined)) return;
+    this.toggleClass('lean-needs-run', rerun);
     this.toggleClass('lean-stale', !!reason);
     markDiagnostics(this.cell, reason ? [] : this.diagnostics);
   }
 
   preview() {
     if (!this.executing && (this.isHidden || this.hasClass('lean-stale'))) this.refresh();
+  }
+
+  contextChanged(ready: () => boolean) {
+    if (this.isDisposed || this.isHidden || this.executing || checkingPaused(this.panel) ||
+        !this.cell.hasClass('lean-live') || !ready()) return;
+    this.refresh(ready);
   }
 
   executionFinished() {
@@ -264,8 +295,9 @@ export class ProofView extends Widget {
     return editor ? editor.getOffsetAt(editor.getCursorPosition()) : 0;
   }
 
-  private refresh() {
+  private refresh(contextReady?: () => boolean) {
     this.cancelCheck();
+    this.contextReady = contextReady;
     this.cursor = this.cursorOffset();
     if (this.executing) {
       this.pending = true;
@@ -299,13 +331,17 @@ export class ProofView extends Widget {
   // Receiving the newer source lets the kernel abandon obsolete work.
   private check = async () => {
     const kernel = this.panel.sessionContext.session?.kernel;
-    if (this.isDisposed || !kernel || checkingPaused(this.panel)) return;
+    const ready = this.contextReady;
+    if (this.isDisposed || !kernel || checkingPaused(this.panel) || (ready && !ready())) return;
     const revision = this.revision;
     const current = () => revision === this.revision && kernel === this.panel.sessionContext.session?.kernel &&
-      !checkingPaused(this.panel);
+      !checkingPaused(this.panel) && (!ready || ready());
     try {
       const code = this.cell.model.sharedModel.getSource();
-      const cursor = this.cursor === 0 && !this.cell.editor?.hasFocus() ? code.length : this.cursor;
+      // A dependency update must preserve the displayed goal even at offset
+      // zero, where an unfocused editor normally defaults to the end.
+      const cursor = ready && this.previewCursor !== undefined ? this.previewCursor
+        : this.cursor === 0 && !this.cell.editor?.hasFocus() ? code.length : this.cursor;
       const request = {
         code,
         cursor_pos: Array.from(code.slice(0, cursor)).length,
@@ -326,8 +362,10 @@ export class ProofView extends Widget {
         return;
       }
       this.cell.addClass('lean-live');
+      this.previewCursor = cursor;
       this.renderProof(result);
-      this.checked?.(code, content.status === 'ok' ? content.metadata?.leanDependencies : undefined);
+      this.checked?.(code, content.status === 'ok' ? content.metadata?.leanDependencies : undefined,
+        unknownNames(code, result.messages));
     } catch (error) {
       if (current()) {
         markDiagnostics(this.cell);
@@ -353,12 +391,15 @@ export class ProofView extends Widget {
     const previousGoal = this.body.querySelector('.lean-goal')?.textContent;
     const previousScroll = this.body.scrollTop;
     this.body.replaceChildren();
-    const { goals, remaining, diagnostics } = liveProof(proof);
+    const { goals, remaining, diagnostics, rerun } = liveProof(proof);
+    this.needsRun = !!proof.needsRun && !proof.messages.some(m => m.severity === 1);
     const hasError = diagnostics.some(m => m.severity === 1);
     const warning = diagnostics.some(m => m.severity === 2);
     const open = proof.blockedBy?.length || diagnostics.length < proof.messages.length || warning;
     this.node.dataset.state = open ? 'open' : 'ok';
-    if (proof.blockedBy?.length) {
+    if (rerun.length) {
+      this.heading.textContent = 'Rerun ' + rerun.map(name => '“' + name + '”').join(', ') + ' first';
+    } else if (proof.blockedBy?.length) {
       this.heading.textContent = 'Blocked by unfinished proof';
       this.body.append(element('pre', 'lean-dependency', 'Needs ' + proof.blockedBy.join(', ')));
     } else {
@@ -381,7 +422,7 @@ export class ProofView extends Widget {
     if (hasError || warning) {
       this.afterTyping(() => {
         if (hasError) this.node.dataset.state = 'error';
-        if (!goals?.length && !proof.blockedBy?.length) {
+        if (!goals?.length && !proof.blockedBy?.length && !rerun.length) {
           this.heading.textContent = hasError ? 'Lean error' : 'Check warnings';
         }
         this.renderDiagnostics(diagnostics);

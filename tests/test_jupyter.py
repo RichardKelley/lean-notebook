@@ -508,6 +508,35 @@ def test_changed_definition_withdraws_applied_proof(kernel_request):
     assert not result["committed"]
 
 
+def test_preview_of_a_withdrawn_proof_explains_how_to_restore_it(kernel_request):
+    def run(key, code, **metadata):
+        return kernel_request("execute", cell=key, code=code, metadata=metadata)
+
+    base = "def seed := 1"
+    proof = "theorem seed_one : seed = 1 := by rfl"
+    use = "example : seed = 1 := by exact seed_one"
+    run("base", base)
+    run("proof", proof)
+    run("use", use)
+    assert set(run("base", base + " ")["metadata"]["leanInvalidated"]) == {"proof", "use"}
+    checked = preview(kernel_request, proof)
+    assert checked["goals"] == [] and checked["needsRun"] and not checked["committed"]
+    attempt = run("use", use)
+    assert attempt["content"]["status"] == "error"
+    assert "Rerun the cell that defines `seed_one` first" in attempt["content"]["evalue"]
+    assert attempt["metadata"]["leanDependencies"] == ["base", "proof"]
+    typo = run("use", use + "Typo")
+    assert "Unknown identifier" in typo["content"]["evalue"]
+    assert "Rerun" not in typo["content"]["evalue"]
+    assert run("proof", proof + "U")["content"]["status"] == "error"
+    assert preview(kernel_request, proof)["needsRun"]
+    assert run("proof", proof)["content"]["status"] == "ok"
+    assert "needsRun" not in preview(kernel_request, proof)
+    assert run("use", use)["content"]["status"] == "ok"
+    run("base", base)
+    assert "Rerun" not in run("use", use, deletedCells=["proof"])["content"]["evalue"]
+
+
 def test_rebuild_inventory_and_failures_preserve_execution_state(kernel_request):
     def rebuild(key, source):
         return kernel_request("execute", code="", silent=True, store_history=False, cell=None,

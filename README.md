@@ -131,9 +131,9 @@ keeps the original indentation.
    or the toolbar's **Run** button to execute and advance to the next cell. JupyterLab
    creates a new cell when you reach the end of the notebook.
 
-The **No goals** heading is green after a run and in the preview. Only the
-interactive preview says **Live**. Click in the editor or move the cursor to bring
-it back without incrementing the execution count or changing what later cells can use.
+The **No goals** heading is normally green after a run and in the preview.
+Click in the editor or move the cursor to bring back the **Live** preview
+without incrementing the execution count or changing what later cells can use.
 
 When you finish a branch, the **Live** preview shows any remaining goals. For example,
 after `· exact h.2` in `swapAnd`, the panel shows **1 goal remaining** with target `⊢ P`.
@@ -264,30 +264,55 @@ notebooks because custom Lean code can perform IO during elaboration.
 
 ### Stale results
 
-An amber **Stale** label marks an output or live goal that may no longer match
-the notebook. Hover over the label or focus it with the keyboard to see why.
-Editing, inserting, moving or deleting cells can trigger the warning. The
-previous result stays visible and the warning itself never runs code.
+Editing a cell marks only its own previous output **Stale**. Even a trailing
+space counts as an edit. Undoing the edit clears that warning. Other cells
+continue to use the last successful version in the kernel. You can rerun them
+against that version while you edit, even if the latest attempt failed.
+
+When you successfully run changed source, affected outputs turn amber. Hover
+over **Stale** or focus the label with the keyboard to see which cells to run.
+Moving or deleting a dependency can also trigger a warning. The label itself
+never runs code.
 
 For example, run `def seed := 1`, `def doubled := seed + seed`, `#eval doubled`
-and `#eval 6 * 7` in separate cells. Edit `seed`. The **Stale** label appears
-beside `2`, while the independent `42` stays current. Hover over **Stale** to see
-which cells to run. Rerun `seed`, then `doubled`, then press **Ctrl+Enter** in
-the `#eval doubled` cell to update its output. Undoing an unexecuted edit clears
-the label if the kernel still has the original declarations. A failed edit
-leaves the last successful version available to other cells.
+and `#eval 6 * 7` in separate cells. Change `seed` to `2`. Until you run that
+cell, `#eval doubled` still returns `2` and stays current. Run the changed
+`seed` cell. The **Stale** label now appears beside `2`, while the independent
+`42` stays current. Rerun `doubled`, then press **Ctrl+Enter** in the
+`#eval doubled` cell to update the output to `4`.
 
-After a successful change, rerun the affected cells in dependency order. Click
-into a proof to refresh just its live goals. Run the cell to update its saved
-output. Lean tracks references across cells, including dependencies of helpers.
+If you have a **Live** proof that uses `doubled`, running the new `seed`
+withdraws `doubled` from the kernel. The goals stay **Stale** until you
+successfully rerun `doubled`. Then Lean refreshes the open preview at the
+same cursor position. You can also use **Rebuild Lean Context
+Through This Cell** on `doubled`. A rebuild refreshes affected previews once
+at the end. If a helper fails, the previous goals stay visible.
+
+Refreshing a preview never executes a cell, publishes a proof, changes execution
+counts or replaces saved output. Inactive proofs stay closed. Run a cell to
+update its saved output. Pausing live checking also disables these refreshes.
+
+If a dependency change removed a theorem from the kernel, its preview can
+show **No goals** in amber with **Run with Ctrl+Enter**. The proof checks,
+but later cells still need its declaration. Press **Ctrl+Enter** to restore
+it or **Shift+Enter** to restore it and advance. For example, if a preview
+says **Rerun “swapTwice” first**, run the cell defining `swapTwice`.
+You can also rebuild through that cell to restore several declarations at once.
+
+Lean tracks references across cells, including dependencies of helpers.
+If Lean reports an unknown identifier before its definition runs, the preview
+can also follow a single matching declaration in the notebook. When the name
+is ambiguous or the dependency order has changed, click in the proof to check
+it again after restoring its dependencies.
 Commands such as imports and attributes can affect a check implicitly, so they
 may trigger a warning even without a direct reference.
 
 Lean's reference information lasts for the current session. When you reopen a
 notebook, JupyterLab estimates dependencies by following names through earlier
-cells in the saved source. An edit to `twice` in the demo can mark `twice_succ`
-stale while `swapAnd` stays current. Ambiguous names and commands with unknown
-effects can still trigger extra warnings until Lean checks the result again.
+cells in the saved source. Running a changed `twice` in the demo can mark
+`twice_succ` stale while `swapAnd` stays current. Ambiguous names and commands
+with unknown effects can still trigger extra warnings until Lean checks the
+result again.
 
 ### Run All with unfinished exercises
 

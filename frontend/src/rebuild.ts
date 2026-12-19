@@ -80,7 +80,7 @@ export class Rebuild {
     private history: History,
     private sources: () => Map<string, string>,
     private refresh: () => void,
-    private clearPreviews: () => void
+    private refreshLive: (affected: Set<string>) => void
   ) {}
 
   get running() {
@@ -130,7 +130,13 @@ export class Rebuild {
     this.status?.dispose();
     const status = this.status = new RebuildStatus(end);
     contentHeader.addWidget(status);
-    this.clearPreviews();
+    // Check open proofs once against the final set of restored declarations,
+    // including any successes before a stop or a failed cell.
+    const affected = new Set<string>();
+    const finish = (text: string, needsAttention = false) => {
+      status.finish(text, needsAttention);
+      this.refreshLive(affected);
+    };
     let skipped = 0;
     for (const { cell, index, id, source, proof } of cells) {
       if (!source?.trim()) continue;
@@ -148,17 +154,19 @@ export class Rebuild {
         const state = reply.metadata.leanRebuild;
         if (state === 'skipped') skipped++;
         else if (state === 'restored') {
-          this.history.rebuilt(id, source, sources, reply.metadata.leanDependencies, reply.metadata.leanInvalidated);
+          const dependents = this.history.rebuilt(id, source, sources, reply.metadata.leanDependencies,
+            reply.metadata.leanInvalidated);
+          for (const key of dependents) affected.add(key);
           this.refresh();
         } else {
           throw new Error('Restart with a Lean kernel that supports rebuilding context.');
         }
-        if (status.stopped) return status.finish(`Rebuild stopped after cell ${index + 1}.`);
-        if (changed()) return status.finish('Cells changed during the rebuild. Rebuild again to use the new source.', true);
+        if (status.stopped) return finish(`Rebuild stopped after cell ${index + 1}.`);
+        if (changed()) return finish('Cells changed during the rebuild. Rebuild again to use the new source.', true);
       } catch (error) {
         if (status.isDisposed) return;
         const reason = error instanceof Error ? error.message : String(error);
-        status.finish(`Stopped at cell ${index + 1}. ${reason.split('\n')[0]}`, true);
+        finish(`Stopped at cell ${index + 1}. ${reason.split('\n')[0]}`, true);
         if (book.widgets[index] === cell) {
           book.mode = 'command';
           book.activeCellIndex = index;
@@ -168,6 +176,6 @@ export class Rebuild {
       }
     }
     const note = skipped ? ` Skipped ${skipped} evaluation cell${skipped === 1 ? '' : 's'}.` : '';
-    status.finish(`Lean context rebuilt through cell ${end}.` + note);
+    finish(`Lean context rebuilt through cell ${end}.` + note);
   }
 }

@@ -85,6 +85,7 @@ class Cell:
     source: str       # Original text, for detecting edits and reruns.
     context: str      # Text safe to replay with respect to explicit evaluations.
     dependencies: tuple[str, ...]
+    names: frozenset[str]
 
     @cached_property
     def commands(self) -> str:
@@ -107,7 +108,7 @@ def _line_owners(cells: dict[str, Cell]) -> list[str]:
 
 
 def _declaration_names(source: str, symbols: list[dict], offset: int) -> set[str]:
-    """Names withheld by this run, excluding the already committed prefix."""
+    """Names in the current cell, excluding the already committed prefix."""
     lines = source.split("\n")
     namespaces = []
     names = set()
@@ -167,10 +168,16 @@ class Session:
         # Unpublished names explain downstream errors. Never put an unfinished
         # declaration (or a placeholder for one) in the Lean document.
         self._pending: dict[str, set[str]] = {}
-        self._last_analysis: tuple[dict[str, Cell], str, tuple[str, ...]] | None = None
+        # Remember only the names of declarations lost to a dependency
+        # change. A successful preview never puts them back in scope.
+        self._withdrawn: dict[str, frozenset[str]] = {}
+        self._last_analysis: tuple[dict[str, Cell], str, tuple[str, ...], frozenset[str]] | None = None
 
     def committed(self, key: str, code: str) -> bool:
         return key in self.cells and self.cells[key].source == code
+
+    def needs_run(self, key: str) -> bool:
+        return key in self._withdrawn
 
     def _import_problem(self, key: str, code: str, start: int, first: bool | None) -> Result | None:
         # JupyterLab knows the visible order. Other clients expose only
@@ -215,6 +222,24 @@ class Session:
     def forget_pending(self, keys: list[str]):
         for key in keys:
             self._pending.pop(key, None)
+            self._withdrawn.pop(key, None)
+
+    def _rerun_hints(self, result: Result, key: str, code: str):
+        # Keep the original Lean error and Jupyter's failure semantics. Give
+        # advice only for an exact name Lean reported missing in another cell.
+        lines = code.split("\n")
+        needed = set()
+        for msg in result.messages:
+            if msg.get("code") != "lean.unknownIdentifier":
+                continue
+            name = _token(lines, msg)
+            owners = [k for k, names in self._withdrawn.items() if k != key and name in names]
+            if len(owners) == 1:
+                needed.add(owners[0])
+                msg["rerun"] = name
+                hint = f"Rerun the cell that defines `{name}` first. Its dependencies changed."
+                msg["message"] = hint + "\n" + msg["message"]
+        result.dependencies += tuple(k for k in self._withdrawn if k in needed)
 
     def _classify(self, result: Result, key: str, code: str, proof: bool):
         # Only relax an execution if every error has a known explanation.
@@ -243,19 +268,21 @@ class Session:
                 m["severity"] == 3 and "sorry" in m["message"] and _token(lines, m) == "#check"
             )]
 
-    def _dependencies(self, before: dict[str, Cell], code: str, offset: int,
-                      cancel: Event | None) -> tuple[str, ...]:
+    def _analyze(self, before: dict[str, Cell], prefix: str, code: str, offset: int,
+                 cancel: Event | None) -> tuple[tuple[str, ...], frozenset[str]]:
         """Read the checked document before explicit evaluations are stripped."""
-        if not offset:
-            return ()
+        if not prefix:
+            # No preceding declaration can invalidate the first cell.
+            return (), frozenset()
         cached = self._last_analysis
         if cached and cached[0] is before and cached[1] == code:
-            return cached[2]  # A cursor move only changes the focused goal.
+            return cached[2], cached[3]  # A cursor move only changes the focused goal.
 
+        symbols = self.server.symbols(cancel)
         owners = _line_owners(before)
         named = set()
         used = set()
-        for symbol in self.server.symbols(cancel):
+        for symbol in symbols:
             pos = symbol["selectionRange"]["start"]
             if pos["line"] >= offset or symbol["kind"] != 6:
                 continue
@@ -277,8 +304,9 @@ class Session:
         for owner in tuple(used):
             used.update(before[owner].dependencies)
         deps = tuple(owner for owner in before if owner in used)
-        self._last_analysis = before, code, deps
-        return deps
+        names = frozenset(_declaration_names(prefix + code, symbols, offset))
+        self._last_analysis = before, code, deps, names
+        return deps, names
 
     def _without(self, key: str, cancel: Event | None, *, importing=False) -> dict[str, Cell]:
         # Never put the old theorem in its own proof. Later cells may depend
@@ -458,14 +486,17 @@ class Session:
         if result.failed:
             self._classify(result, key, code, proof or preview)
         try:
-            result.dependencies = self._dependencies(before, code, offset, cancel)
+            result.dependencies, declarations = self._analyze(before, prefix, code, offset, cancel)
         except ServerError:
             # Reference data is optional. Preserve the result of this run
             # (including IO) and assume it used all of the preceding context.
             result.dependencies = tuple(k for k, cell in before.items() if cell.context)
+            declarations = frozenset()
         if result.blocked_by:
             result.dependencies += tuple(k for k, names in self._pending.items()
                                          if k != key and names.intersection(result.blocked_by))
+        elif result.failed and self._withdrawn:
+            self._rerun_hints(result, key, code)
         if not preview:
             self._pending.pop(key, None)
             if result.pending:
@@ -477,6 +508,10 @@ class Session:
             if effects.commands:
                 ranges, symbols = self.server.command_ranges()
                 context = without_evaluations(code, effects, ranges, symbols, offset)
-            self.cells = {**before, key: Cell(code, context, result.dependencies)}
+            for old_key, old_cell in self.cells.items():
+                if old_key != key and old_key not in before and old_cell.names:
+                    self._withdrawn[old_key] = old_cell.names
+            self._withdrawn.pop(key, None)
+            self.cells = {**before, key: Cell(code, context, result.dependencies, declarations)}
             self._view = key, before
         return result

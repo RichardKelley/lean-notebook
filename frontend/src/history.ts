@@ -8,7 +8,6 @@ interface Check {
   code: string;
   saved?: boolean;
   inputs: Map<string, string | undefined>;
-  above: Map<string, string>;
   order: string[];
   withdrawn: boolean;
 }
@@ -17,8 +16,8 @@ function ids(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every(id => typeof id === 'string') ? value : undefined;
 }
 
-// Before a draft runs, look for commands that can affect elaboration
-// implicitly and for names that were unavailable at the last check.
+// A successful run can change elaboration implicitly or introduce names
+// that were unavailable at the last check.
 const contextual = new Set([
   '@[', 'import', 'module', 'prelude', 'open', 'namespace', 'section', 'end', 'variable',
   'include', 'omit', 'universe', 'set_option', 'attribute', 'instance', 'notation', 'infix',
@@ -52,8 +51,8 @@ export class History {
   private readonly analyses = new Map<string, ReturnType<typeof analyze>>();
 
   private inspect(source: string) {
-    // All later cells see the same draft during a keystroke. Parse it once
-    // and bound the number of obsolete revisions retained while typing.
+    // Several checks may refer to the same declaration. Bound the cache
+    // so obsolete versions don't accumulate during a long session.
     let info = this.analyses.get(source);
     if (!info) {
       if (this.analyses.size >= 128) this.analyses.clear();
@@ -63,12 +62,10 @@ export class History {
     return info;
   }
 
-  private relevant(id: string, source: string, check: Check) {
-    const previous = check.above.get(id);
-    if (previous === source) return false;
-    const draft = this.inspect(source);
-    if (draft.implicit) return true;
-    for (const name of draft.names) {
+  private relevant(previous: string | undefined, source: string, check: Check) {
+    const info = this.inspect(source);
+    if (info.implicit) return true;
+    for (const name of info.names) {
       // Lean already ruled out a dependency on an existing name. In
       // particular, a shadowing local is not a reference to that declaration.
       if (previous && this.inspect(previous).names.has(name)) continue;
@@ -115,21 +112,26 @@ export class History {
     return inputs;
   }
 
-  private capture(id: string, code: string, dependencies: unknown, layout: Book): Check {
+  private capture(id: string, code: string, dependencies: unknown, layout: Book, missing: string[] = []): Check {
     const inputs = new Map<string, string | undefined>();
     const names = ids(dependencies);
     for (const name of names ?? this.inferredInputs(id, code, layout)) {
       inputs.set(name, names ? this.published.get(name) ?? layout.get(name) : layout.get(name));
     }
-    const above = new Map<string, string>();
-    const order: string[] = [];
-    let preceding = true;
-    for (const [key, source] of layout) {
-      if (key === id) preceding = false;
-      if (key === id || inputs.has(key)) order.push(key);
-      else if (preceding) above.set(key, source);
+    // A proof may be opened before its helper runs, or revisited after the
+    // kernel withdrew it. Only associate an unknown name with a unique cell.
+    for (const name of new Set(missing)) {
+      const matches = [...layout].filter(([key, source]) => key !== id && this.inspect(source).names.has(name));
+      if (matches.length === 1) {
+        const [key] = matches[0];
+        inputs.set(key, this.published.get(key));
+      }
     }
-    return { code, inputs, above, order, withdrawn: false };
+    const order: string[] = [];
+    for (const key of layout.keys()) {
+      if (key === id || inputs.has(key)) order.push(key);
+    }
+    return { code, inputs, order, withdrawn: false };
   }
 
   restored(id: string, layout: Book) {
@@ -140,6 +142,10 @@ export class History {
 
   saved(id: string) {
     return this.outputs.get(id)?.saved === true;
+  }
+
+  available(id: string) {
+    return this.published.has(id);
   }
 
   // A new tab can attach to an existing kernel. Only adopt its actual
@@ -157,20 +163,27 @@ export class History {
 
   executed(id: string, code: string, layout: Book, dependencies: unknown, success: boolean,
            invalidated: unknown) {
-    this.updateContext(id, code, layout, success, invalidated);
+    const affected = this.updateContext(id, code, layout, success, invalidated);
     this.outputs.set(id, this.capture(id, code, dependencies, layout));
+    return affected;
   }
 
   rebuilt(id: string, code: string, layout: Book, dependencies: unknown, invalidated: unknown) {
-    this.updateContext(id, code, layout, true, invalidated);
+    const affected = this.updateContext(id, code, layout, true, invalidated);
     // A rebuild publishes declarations but doesn't replace output. An
     // earlier result for different source must continue to say Stale.
     if (!this.reason(id, layout)) {
       this.outputs.set(id, this.capture(id, code, dependencies, layout));
     }
+    return affected;
   }
 
   private updateContext(id: string, code: string, layout: Book, success: boolean, invalidated: unknown) {
+    const affected = new Set<string>();
+    // A helper can be restored with identical source after an earlier run
+    // withdrew it. Compare with the kernel, not just the text of the preview.
+    const previous = this.published.get(id);
+    const newlyAvailable = success && previous !== code;
     const removed = ids(invalidated) ?? [];
     for (const key of removed) this.published.delete(key);
     if (success) this.published.set(id, code);
@@ -182,18 +195,36 @@ export class History {
     // absent from replayed source, so also check their recorded inputs.
     for (const results of [this.outputs, this.previews]) {
       for (const [key, check] of results) {
+        // A failed check may mention a withdrawn input. Restoring it with
+        // identical text makes that error obsolete too.
         const changedInput = check.inputs.has(id)
-          ? check.inputs.get(id) !== code
-          : following.has(key) && this.relevant(id, code, check);
-        if ((success && changedInput) || removed.some(name => key === name || check.inputs.has(name))) {
+          ? success && (check.inputs.get(id) !== code || (!check.saved && previous === undefined))
+          : newlyAvailable && following.has(key) && this.relevant(previous, code, check);
+        if (changedInput || removed.some(name => key === name || check.inputs.has(name))) {
           check.withdrawn = true;
+        }
+        if (results === this.previews && key !== id && newlyAvailable && check.inputs.has(id)) {
+          check.withdrawn = true;
+          affected.add(key);
         }
       }
     }
+    return affected;
   }
 
-  previewed(id: string, code: string, dependencies: unknown, layout: Book) {
-    this.previews.set(id, this.capture(id, code, dependencies, layout));
+  // An explicit success is the only trigger. Test readiness again when a
+  // queued check starts and when it returns, since the notebook can change.
+  canRefresh(id: string, current: Book) {
+    const check = this.previews.get(id);
+    if (!check?.withdrawn || check.code !== current.get(id)) return false;
+    for (const key of check.inputs.keys()) {
+      if (!current.has(key) || !this.published.has(key)) return false;
+    }
+    return this.sameOrder(id, check, current);
+  }
+
+  previewed(id: string, code: string, dependencies: unknown, layout: Book, missing: string[] = []) {
+    this.previews.set(id, this.capture(id, code, dependencies, layout, missing));
   }
 
   closePreview(id: string) {
@@ -206,18 +237,24 @@ export class History {
     for (const check of this.outputs.values()) check.saved = true;
   }
 
+  // Renumbering cells or moving an unrelated definition doesn't change the
+  // relative order of this proof and its inputs.
+  private sameOrder(id: string, check: Check, current: Book) {
+    let index = 0;
+    for (const key of current.keys()) {
+      if ((key === id || check.inputs.has(key)) && check.order[index++] !== key) return false;
+    }
+    return index === check.order.length;
+  }
+
   private rerunInputs(check: Check, current: Book) {
-    // Before execution, an edit will also invalidate helpers that use it.
-    // Afterwards the kernel tells us which declarations it actually dropped.
+    // A helper with an unexecuted edit is still available in the kernel.
     const pending: string[] = [];
     const fallback = 'Rerun the required cells in dependency order. ';
     for (const key of check.inputs.keys()) {
-      if (!current.has(key)) continue;
-      const helper = this.outputs.get(key);
-      if (this.published.get(key) !== current.get(key) || pending.some(input => helper?.inputs.has(input))) {
-        pending.push(key);
-        if (pending.length > 3) return fallback;
-      }
+      if (!current.has(key) || this.published.has(key)) continue;
+      pending.push(key);
+      if (pending.length > 3) return fallback;
     }
     if (!pending.length) return '';
     // Lean reports inputs in execution order, which can differ from display order.
@@ -235,33 +272,26 @@ export class History {
     const refresh = live
       ? 'Click inside this proof to refresh the goals.'
       : 'Run this cell with Ctrl+Enter to update the output.';
-    let changed = false;
+    // Only a cell's own output follows its editor text. Dependencies follow
+    // the kernel versions recorded by updateContext, even after a failed run.
+    let missing = false;
     for (const [key, source] of check.inputs) {
       if (!current.has(key) && check.order.includes(key)) {
         return 'Restore the deleted cell or remove the reference to it. ' + refresh;
       }
-      if (current.has(key) && current.get(key) !== source) changed = true;
+      if (source === undefined && current.has(key) && !this.published.has(key)) missing = true;
     }
-    if (check.withdrawn || changed) {
-      const cause = check.withdrawn ? 'The kernel state changed. ' : 'A definition used here changed. ';
-      return cause + this.rerunInputs(check, current) + refresh;
+    if (!this.sameOrder(id, check, current)) {
+      return 'The cell order changed. Run the cells this one depends on first. ' + refresh;
+    }
+    if (check.withdrawn || missing) {
+      const cause = missing ? 'A required definition is unavailable. ' : 'The kernel state changed. ';
+      const steps = this.rerunInputs(check, current);
+      return cause + steps + (live && steps
+        ? 'Live goals will refresh after the required cells run successfully.' : refresh);
     }
     if (!live && current.get(id) !== check.code) {
       return 'This cell was edited. ' + refresh;
-    }
-    // Compare relative order only. Renumbering cells or moving an unrelated
-    // definition should not invalidate an otherwise unchanged chain.
-    let index = 0;
-    let above = true;
-    for (const [key, source] of current) {
-      if (key === id) above = false;
-      if (key === id || check.inputs.has(key)) {
-        if (key !== check.order[index++]) {
-          return 'The cell order changed. Run the cells this one depends on first. ' + refresh;
-        }
-      } else if (above && this.relevant(key, source, check)) {
-        return 'A cell above may affect this result. Run that cell first. ' + refresh;
-      }
     }
   }
 }

@@ -176,12 +176,113 @@ test('reopened results distinguish independent proofs from transitive uses', asy
   await expectQuiet(page, lab.traffic, [0, 5]);
   await editEnd(page, lab.cell(0));
   await page.keyboard.insertText(' -- edit');
-  await expect(lab.cell(2).locator('.lean-stale-label')).toBeVisible();
-  await expect(lab.cells.locator('.lean-stale-label')).toHaveCount(1);
+  await expect(lab.cells.locator('.lean-stale-label')).toHaveCount(0);
   await page.keyboard.press('Control+Enter');
   await expect(prompt(lab.cell(0))).toContainText('[6]');
+  await expect(lab.cell(2).locator('.lean-stale-label')).toBeVisible();
   await expect(lab.cells.locator('.lean-stale-label')).toHaveCount(1);
   expect(lab.traffic.executions).toHaveLength(6);
+});
+
+test('Shift+Enter uses the published swapAndFn until the trailing space is executed', async ({ page, lab }) => {
+  const original = 'def swapAndFn (h : P ∧ Q) : Q ∧ P :=\n  And.intro h.right h.left';
+  const middle = 'theorem swapTwice {P Q : Prop} (h : P ∧ Q) : swapAndFn (swapAndFn h) = h := by\n  rfl';
+  const last = 'theorem swapTwice_prime (P Q : Prop) :\n' +
+    '  (@swapAndFn P Q) ∘ (@swapAndFn Q P) = id := by\n    funext h\n    exact swapTwice h';
+  const names = '#check swapTwice\n#check swapTwice_prime';
+  await lab.open([[original], [middle, true], [last, true], [names], ['']]);
+  const stale = i => lab.cell(i).locator('.lean-stale-label');
+  const advance = async (i, count) => {
+    await expect(lab.cell(i)).toHaveClass(/jp-mod-active/);
+    await page.keyboard.press('Shift+Enter');
+    await expect(prompt(lab.cell(i))).toContainText('[' + count + ']');
+  };
+  await editEnd(page, lab.cell(0));
+  for (let i = 0; i < 4; i++) await advance(i, i + 1);
+  await expect(output(lab.cell(3))).toContainText('swapTwice_prime');
+
+  await editEnd(page, lab.cell(0));
+  await page.keyboard.press('Space');
+  await expect(stale(0)).toBeVisible();
+  await expect(lab.cells.locator('.lean-stale-label')).toHaveCount(1);
+  await stale(0).hover();
+  await expect(page.getByRole('tooltip')).toContainText('This cell was edited.');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(stale(0)).toHaveCount(0);
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
+  await page.keyboard.press('Space');
+  await expect(stale(0)).toBeVisible();
+  await editEnd(page, lab.cell(1));
+  for (const i of [1, 2]) {
+    await advance(i, i + 4);
+    await expect(output(lab.cell(i))).toHaveText('No goals');
+    await expect(stale(i)).toHaveCount(0);
+  }
+  await advance(3, 7);
+  await expect(output(lab.cell(3))).not.toContainText('Unknown identifier');
+  await expect(lab.cells.locator('.lean-stale-label')).toHaveCount(1);
+  await expect(stale(0)).toBeVisible();
+
+  await editEnd(page, lab.cell(0));
+  await advance(0, 8);
+  expect(lab.traffic.executions.at(-1)).toBe(original + ' ');
+  await expect(stale(0)).toHaveCount(0);
+  for (const i of [1, 2, 3]) await expect(stale(i)).toBeVisible();
+  // A correct preview is still unavailable to the next proof until a run.
+  const proof = lab.cell(1);
+  const dependent = lab.cell(2);
+  await editEnd(page, proof);
+  await expect(title(proof)).toHaveText('No goals');
+  await expect(preview(proof)).toHaveClass(/lean-needs-run/);
+  await expect(proof.locator('.lean-status')).toHaveText('Run with Ctrl+Enter');
+  await expect(prompt(proof)).toContainText('[5]');
+  await editEnd(page, dependent);
+  await expect(title(dependent)).toHaveText('Rerun “swapTwice” first');
+  await expect(dependent.locator('.lean-lint')).toHaveCount(0);
+  await expect(dependent.locator('.lean-diagnostic')).toHaveCount(0);
+  expect(lab.traffic.executions).toHaveLength(8);
+  await editEnd(page, proof);
+  await advance(1, 9);
+  await expect(stale(1)).toHaveCount(0);
+  await expect(title(dependent)).toHaveText('No goals');
+  await expect(dependent.locator('.lean-status')).toHaveText('Run with Ctrl+Enter');
+  await expect(prompt(dependent)).toContainText('[6]');
+  await advance(2, 10);
+  await expect(stale(2)).toHaveCount(0);
+  await expect(stale(3)).toBeVisible();
+  await advance(3, 11);
+  await expect(output(lab.cell(3))).toContainText('swapTwice_prime');
+  await expect(lab.cells.locator('.lean-stale-label')).toHaveCount(0);
+});
+
+test('rebuilding a withdrawn theorem clears the rerun hint without executing its users', async ({ page, lab }) => {
+  await lab.open([
+    ['def seed := 1'], ['theorem seed_one : seed = 1 := by rfl', true], ['#check seed_one']
+  ]);
+  const proof = lab.cell(1);
+  const check = lab.cell(2);
+  await lab.menu('Run', /^Run All Cells$/);
+  await expect(output(check)).toContainText('seed_one : seed = 1');
+  await editEnd(page, proof);
+  await expect(title(proof)).toHaveText('No goals');
+  await editEnd(page, lab.cell(0));
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Control+Enter');
+  await expect(proof.locator('.lean-status')).toHaveText('Run with Ctrl+Enter');
+  await editEnd(page, check);
+  await page.keyboard.press('Control+Enter');
+  await expect(output(check)).toContainText('Rerun the cell that defines `seed_one` first');
+  await rebuildThrough(page, proof);
+  await expect(page.locator('.lean-rebuild')).toContainText('Lean context rebuilt through cell 2.');
+  await expect(proof.locator('.lean-status')).toHaveText('Live');
+  await expect(preview(proof)).not.toHaveClass(/lean-needs-run/);
+  await expect(prompt(proof)).toContainText('[2]');
+  await expect(prompt(check)).toContainText('[5]');
+  await expect(check.locator('.lean-stale-label')).toBeVisible();
+  await editEnd(page, check);
+  await page.keyboard.press('Control+Enter');
+  await expect(output(check)).toContainText('seed_one : seed = 1');
+  await expect(check.locator('.lean-stale-label')).toHaveCount(0);
 });
 
 test('stale outputs and live goals follow dependencies across edits and reruns', async ({ page, lab }) => {
@@ -209,55 +310,116 @@ test('stale outputs and live goals follow dependencies across edits and reruns',
   await expect(output(query)).toHaveText('2');
   await editEnd(page, proof);
   await expect(preview(proof)).toContainText('⊢ doubled = doubled');
+  const before = lab.traffic.previews.length;
   await change('-- revised value\ndef seed := 2');
-  await expect(label).toBeVisible();
-  await expect(status).toHaveText('Stale');
-  await expect(lab.cell(3).locator('.lean-stale-label')).toHaveCount(0);
-  const tooltip = page.getByRole('tooltip').and(page.locator('.lean-stale-hint'));
-  for (const badge of [label, status]) {
-    await badge.hover();
-    await expect(tooltip).toBeInViewport({ ratio: 1, timeout: 2500 });
-    await expect(tooltip).toContainText('Rerun the “seed” cell, then the “doubled” cell.');
-    await expect(tooltip).toContainText(badge === label
-      ? 'Run this cell with Ctrl+Enter to update the output.'
-      : 'Click inside this proof to refresh the goals.');
-    await editor(input).hover();
-    await expect(tooltip).toHaveCount(0);
-  }
-  await status.hover();
-  await expect(tooltip).toBeVisible();
-  await page.keyboard.press('ControlOrMeta+z');
-  await expect(editor(input)).toHaveText(first);
   await expect(label).toHaveCount(0);
   await expect(status).toHaveText('Live');
-  await expect(tooltip).toHaveCount(0);
-  expect(lab.traffic.executions).toHaveLength(4);
+  await expectQuiet(page, lab.traffic, [before, 4]);
 
   await change('def seed := missing');
   await run(input, 5);
   await expect(output(input)).toContainText('Unknown identifier');
   await run(query, 6);
   await expect(output(query)).toHaveText('2');
-  await expect(label).toBeVisible();
+  await expect(label).toHaveCount(0);
+  await expect(status).toHaveText('Live');
   await change('def seed := 2\n-- another declaration\ndef extra := 3');
   await run(input, 7);
   await expect(lab.cell(3).locator('.lean-stale-label')).toHaveCount(0);
-  await label.hover();
-  await expect(tooltip).toContainText('Rerun the “doubled” cell.');
-  await expect(tooltip).not.toContainText('seed');
-  await run(lab.cell(1), 8);
-  await expect(status).toHaveText('Stale');
-  await status.hover();
-  await expect(tooltip).toContainText('Click inside this proof to refresh the goals.');
-  await expect(tooltip).not.toContainText('doubled');
-  await editEnd(page, proof);
-  await expect(status).toHaveText('Live');
   await expect(label).toBeVisible();
+  await expect(status).toHaveText('Stale');
+  const tooltip = page.getByRole('tooltip').and(page.locator('.lean-stale-hint'));
+  for (const badge of [label, status]) {
+    await badge.hover();
+    await expect(tooltip).toBeInViewport({ ratio: 1, timeout: 2500 });
+    await expect(tooltip).toContainText('Rerun the “doubled” cell.');
+    await expect(tooltip).not.toContainText('seed');
+    await expect(tooltip).toContainText(badge === label
+      ? 'Run this cell with Ctrl+Enter to update the output.'
+      : 'Live goals will refresh after the required cells run successfully.');
+    await editor(input).hover();
+    await expect(tooltip).toHaveCount(0);
+  }
+  await expectQuiet(page, lab.traffic, [before, 7]);
+  await run(lab.cell(1), 8);
+  await expect(status).toHaveText('Live');
+  expect(lab.traffic.previews.slice(before)).toEqual(['exercise-4']);
+  await expect(label).toBeVisible();
+  await expect(output(query)).toHaveText('2');
   await run(query, 9);
   await expect(output(query)).toHaveText('4');
   await expect(label).toHaveCount(0);
   await expect(lab.cell(3).locator('.lean-stale-label')).toHaveCount(0);
   expect(lab.traffic.executions).toHaveLength(9);
+});
+
+test('running and rebuilding a definition refresh only its open Live proofs', async ({ page, lab }) => {
+  await lab.open([
+    ['def seed := 1'], ['example : seed = 1 := by rfl', true],
+    ['example : True := by trivial', true], ['example : seed = 1 := by rfl', true],
+    ['#eval seed']
+  ]);
+  const input = lab.cell(0);
+  const proof = lab.cell(1);
+  const unrelated = lab.cell(2);
+  const inactive = lab.cell(3);
+  const query = lab.cell(4);
+  await lab.menu('Run', /^Run All Cells$/);
+  await expect(output(query)).toHaveText('1');
+  for (const cell of [proof, unrelated]) {
+    await editEnd(page, cell);
+    await expect(title(cell)).toHaveText('No goals');
+  }
+  const before = lab.traffic.previews.length;
+  await editor(input).click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('def seed := 2');
+  await expect(proof.locator('.lean-status')).toHaveText('Live');
+  await expect(lab.cells.locator('.lean-stale-label')).toHaveCount(0);
+  await expectQuiet(page, lab.traffic, [before, 5]);
+  await page.keyboard.press('Control+Enter');
+  await expect(proof.locator('.lean-diagnostic')).toContainText('rfl');
+  await expect(proof.locator('.lean-status')).toHaveText('Live');
+  await expect(input).toHaveClass(/jp-mod-active/);
+  await expect(title(unrelated)).toHaveText('No goals');
+  await expect(preview(inactive)).toBeHidden();
+  await expect(inactive.locator('.lean-stale-label')).toBeVisible();
+  await expect(output(proof)).toHaveText('No goals');
+  await expect(prompt(proof)).toContainText('[2]');
+  await expect(output(query)).toHaveText('1');
+  await expect(query.locator('.lean-stale-label')).toBeVisible();
+  expect(lab.traffic.previews.slice(before)).toEqual(['exercise-1']);
+  expect(lab.traffic.executions.slice(5)).toEqual(['def seed := 2']);
+
+  await editor(input).click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('def seed := 1');
+  await rebuildThrough(page, input);
+  await expect(page.locator('.lean-rebuild')).toContainText('Lean context rebuilt through cell 1.');
+  await expect(title(proof)).toHaveText('No goals');
+  await expect(proof.locator('.lean-status')).toHaveText('Live');
+  await expect(title(unrelated)).toHaveText('No goals');
+  await expect(prompt(input)).toContainText('[6]');
+  await expectQuiet(page, lab.traffic, [before + 2, 7]);
+  expect(lab.traffic.previews.slice(before)).toEqual(['exercise-1', 'exercise-1']);
+  expect(lab.traffic.executions.slice(6)).toEqual(['']);
+});
+
+test('a proof opened before its helper runs recovers when the helper succeeds', async ({ page, lab }) => {
+  await lab.open([['theorem helper : True := by trivial'], ['example : True := by exact helper', true]]);
+  const proof = lab.cell(1);
+  await editEnd(page, proof);
+  await expect(proof.locator('.lean-diagnostic')).toContainText('Unknown identifier');
+  await expect(proof.locator('.lean-status')).toHaveText('Stale');
+  await proof.locator('.lean-status').hover();
+  await expect(page.getByRole('tooltip')).toContainText('Rerun the “helper” cell.');
+  const before = lab.traffic.previews.length;
+  await editor(lab.cell(0)).click();
+  await page.keyboard.press('Control+Enter');
+  await expect(title(proof)).toHaveText('No goals');
+  await expect(proof.locator('.lean-status')).toHaveText('Live');
+  await expect(output(proof)).toHaveCount(0);
+  await expectQuiet(page, lab.traffic, [before + 1, 1]);
 });
 
 test('stale markers follow notebook moves, insertions, deletion and undo', async ({ page, lab }) => {
@@ -287,7 +449,7 @@ test('stale markers follow notebook moves, insertions, deletion and undo', async
   await expect(label).toHaveCount(0);
   await editor(lab.cell(1)).click();
   await page.keyboard.insertText('open Nat');
-  await expect(label).toBeVisible();
+  await expect(label).toHaveCount(0);
   await lab.menu('Edit', /^Delete Cell(s)?$/);
   await expect(lab.cells).toHaveCount(4);
   await expect(label).toHaveCount(0);
@@ -320,15 +482,18 @@ test('rebuild restores a saved theorem after restart without running evaluations
   await expect(page.getByRole('tooltip')).toContainText('Rebuild Lean Context Through This Cell');
   await expectQuiet(page, lab.traffic, [0, 0]);
 
+  // The demo can have additional exercises between swapAnd and twice_succ.
+  const count = await lab.cells.count();
   await lab.menu('Run', /^Run All Cells$/);
-  await expect(output(lab.cell(7))).toHaveText('No goals');
+  await expect(prompt(lab.cell(count - 1))).toContainText('[' + count + ']');
+  await expect(output(lab.cell(count - 1))).toHaveText('No goals');
   await expect(lab.cells.locator('.lean-saved-label')).toHaveCount(0);
   const before = lab.traffic.session;
   await lab.menu('Kernel', /^Restart Kernel…$/);
   await page.locator('.jp-Dialog button.jp-mod-accept').click();
   await expect.poll(() => lab.traffic.session).not.toBe(before);
   await expect(saved(proof)).toBeVisible();
-  await expectQuiet(page, lab.traffic, [0, 8]);
+  await expectQuiet(page, lab.traffic, [0, count]);
   await rebuildThrough(page, proof);
   const status = page.locator('.lean-rebuild');
   await expect(status).toContainText('Lean context rebuilt through cell 6.');
@@ -339,16 +504,17 @@ test('rebuild restores a saved theorem after restart without running evaluations
   await expect(saved(query)).toBeVisible();
   await expect(saved(lab.cell(1))).toBeVisible();
   await expect(output(lab.cell(1))).toHaveText('42');
-  expect(lab.traffic.executions.slice(8)).toEqual(['', '', '', '']);
+  expect(lab.traffic.executions.slice(count)).toEqual(['', '', '', '']);
 
   await editEnd(page, query);
   await page.keyboard.press('Control+Enter');
   await expect(prompt(query)).toContainText('[1]');
   await expect(saved(query)).toHaveCount(0);
   await expect(output(query)).toContainText('swapAnd (P Q : Prop)');
-  await editEnd(page, lab.cell(6));
+  const later = lab.cells.filter({ hasText: '#check twice_succ' });
+  await editEnd(page, later);
   await page.keyboard.press('Control+Enter');
-  await expect(output(lab.cell(6))).toContainText('Unknown identifier');
+  await expect(output(later)).toContainText('Unknown identifier');
 });
 
 test('rebuild reports progress and stops on the first incomplete proof', async ({ page, lab }) => {

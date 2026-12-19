@@ -142,6 +142,9 @@ test('an explicit evaluation explains why the preview is off and leaves saved ou
   assert.equal(window.getComputedStyle(view.node.querySelector('.lean-status')).display, 'none');
   assert.ok(outputVisible());
   assert.equal(output.node.textContent, '42');
+  view.contextChanged(() => true);
+  await wait(200);
+  assert.equal(kernel.requestInspect.mock.callCount(), 1);
   edit('example : True := by trivial');
   await wait(200);
   assert.equal(view.node.querySelector('.lean-title').textContent, 'No goals');
@@ -245,6 +248,25 @@ test('a dependent proof explains the missing name until the exercise is availabl
   await wait(220);
   assert.equal(view.node.querySelector('.lean-title').textContent, 'No goals');
   assert.equal(view.node.querySelector('.lean-dependency'), null);
+});
+
+test('a missing withdrawn theorem cannot hide a separate proof error', async t => {
+  const { kernel, view, editor } = fixture(t, 'preview');
+  const missing = {
+    severity: 1, line: 1, column: 22, endLine: 1, endColumn: 29,
+    rerun: 'prior', message: 'Rerun the cell that defines `prior` first.'
+  };
+  const typo = {
+    severity: 1, line: 1, column: 19, endLine: 1, endColumn: 21,
+    message: 'unknown tactic'
+  };
+  kernel.requestInspect.mock.mockImplementationOnce(async () => reply([], [missing, typo]));
+  view.preview();
+  await wait(210);
+  assert.equal(view.node.dataset.state, 'error');
+  assert.equal(view.node.querySelector('.lean-title').textContent, 'Lean error');
+  assert.match(view.node.textContent, /unknown tactic/);
+  assert.equal(diagnosticCount(editor.state), 2);
 });
 
 test('execution keeps native output until the cursor moves, including after focus returns', async t => {
@@ -417,6 +439,54 @@ test('an explicit run holds only the latest edits for each still-open proof', as
   status('idle');
   assert.deepEqual(a.kernel.requestInspect.mock.calls.map(c => c.arguments[0].code),
     ['example : 1 = 1 := by', 'example : 2 = 2 := by']);
+});
+
+test('context refreshes preserve the cursor, coalesce and discard obsolete results', async t => {
+  const { kernel, view, cell, move, edit } = fixture(t, 'preview');
+  move(0);
+  await wait(210);
+  cell.editor.hasFocus = () => false;
+  let ready = true;
+  const refresh = () => view.contextChanged(() => ready);
+  const delayed = Promise.withResolvers();
+  kernel.requestInspect.mock.mockImplementationOnce(() => delayed.promise);
+  refresh();
+  refresh();
+  await wait(210);
+  assert.equal(kernel.requestInspect.mock.callCount(), 2);
+  assert.equal(kernel.requestInspect.mock.calls[1].arguments[0].cursor_pos, 0);
+  ready = false;
+  delayed.resolve(reply(['⊢ obsolete']));
+  await wait(0);
+  assert.equal(view.node.querySelector('.lean-title').textContent, 'No goals');
+  ready = true;
+  refresh();
+  ready = false;
+  await wait(210);
+  assert.equal(kernel.requestInspect.mock.callCount(), 2);
+  ready = true;
+  refresh();
+  edit('example : True := by');
+  ready = false;
+  await wait(210);
+  assert.equal(kernel.requestInspect.mock.callCount(), 3);
+  assert.equal(kernel.requestInspect.mock.calls[2].arguments[0].code, 'example : True := by');
+});
+
+test('a dependency update cannot open a preview or bypass a pause', async t => {
+  const { panel, view, kernel } = fixture(t, 'preview');
+  view.contextChanged(() => true);
+  await wait(200);
+  assert.ok(view.isHidden);
+  assert.equal(kernel.requestInspect.mock.callCount(), 0);
+  view.preview();
+  await wait(200);
+  view.contextChanged(() => true);
+  panel.content.model = { getMetadata: key => key === pauseKey };
+  await wait(200);
+  view.contextChanged(() => true);
+  await wait(200);
+  assert.equal(kernel.requestInspect.mock.callCount(), 1);
 });
 
 test('a late preview cannot replace a rerun’s error output', async t => {
