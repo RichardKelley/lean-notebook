@@ -25,7 +25,8 @@ esac
     echo "$digest  $archive" | sha256sum -c -
   fi
   if [[ "$RUNNER_OS" == Windows ]]; then
-    unzip -oq "$archive" elan-init.exe
+    # Git Bash on the Windows runner does not include unzip.
+    uv run --no-project --python 3.12 python -m zipfile -e "$archive" .
   else
     tar -xzf "$archive" elan-init
   fi
