@@ -1,6 +1,6 @@
 [project]
 name = "lean-notebook"
-version = "0.2.0"
+version = "0.2.1"
 description = "A Lean 4 kernel and live proof cells for JupyterLab"
 readme = "README.md"
 license = "BSD-3-Clause"

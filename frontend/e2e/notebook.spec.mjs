@@ -6,7 +6,19 @@ const output = cell => cell.locator('.jp-OutputArea-output');
 const prompt = cell => cell.locator('.jp-InputPrompt');
 const preview = cell => cell.locator('.lean-proof');
 const title = cell => preview(cell).locator('.lean-title');
+const runNotice = cell => preview(cell).locator('.lean-run-notice');
 const cellType = page => page.getByRole('combobox', { name: 'Cell type' });
+
+async function expectStaleRun(cell) {
+  await expect(runNotice(cell)).toBeVisible();
+  await expect(runNotice(cell)).toHaveText(
+    'Cell is stale. A dependency of this cell changed. Press Ctrl+Enter to rerun this cell.'
+  );
+  await expect(runNotice(cell).locator('strong')).toHaveText('Cell is stale.');
+  await expect(title(cell)).toHaveText('No goals');
+  await expect(cell.locator('.lean-status')).toHaveText('Live');
+  await expect(preview(cell)).not.toHaveClass(/lean-stale/);
+}
 
 async function editEnd(page, cell) {
   await editor(cell).click();
@@ -339,27 +351,72 @@ test('Shift+Enter uses the published swapAndFn until the trailing space is execu
   const proof = lab.cell(1);
   const dependent = lab.cell(2);
   await editEnd(page, proof);
-  await expect(title(proof)).toHaveText('No goals');
-  await expect(preview(proof)).toHaveClass(/lean-needs-run/);
-  await expect(proof.locator('.lean-status')).toHaveText('Run with Ctrl+Enter');
+  await expectStaleRun(proof);
   await expect(prompt(proof)).toContainText('[5]');
   await editEnd(page, dependent);
   await expect(title(dependent)).toHaveText('Rerun “swapTwice” first');
+  await expect(runNotice(dependent)).toBeHidden();
   await expect(dependent.locator('.lean-lint')).toHaveCount(0);
   await expect(dependent.locator('.lean-diagnostic')).toHaveCount(0);
   expect(lab.traffic.executions).toHaveLength(8);
   await editEnd(page, proof);
   await advance(1, 9);
   await expect(stale(1)).toHaveCount(0);
-  await expect(title(dependent)).toHaveText('No goals');
-  await expect(dependent.locator('.lean-status')).toHaveText('Run with Ctrl+Enter');
+  await expect(runNotice(proof)).toBeHidden();
+  await expectStaleRun(dependent);
   await expect(prompt(dependent)).toContainText('[6]');
   await advance(2, 10);
   await expect(stale(2)).toHaveCount(0);
+  await expect(runNotice(dependent)).toBeHidden();
   await expect(stale(3)).toBeVisible();
   await advance(3, 11);
   await expect(output(lab.cell(3))).toContainText('swapTwice_prime');
   await expect(lab.cells.locator('.lean-stale-label')).toHaveCount(0);
+});
+
+test('switching rfl and simp keeps the dependent No goals preview steady', async ({ page, lab }) => {
+  const first = 'theorem zero_is_zero : 0 = 0 := by\n  ';
+  await lab.open([
+    [first + 'rfl', true],
+    ['theorem n_is_n : ∀ (n : Nat), n = n := by\n  intro n\n  induction n\n  · apply zero_is_zero\n  · rfl', true]
+  ]);
+  const input = lab.cell(0);
+  const proof = lab.cell(1);
+  await lab.menu('Run', /^Run All Cells$/);
+  await expect(output(proof)).toHaveText('No goals');
+  await editEnd(page, proof);
+  await expect(title(proof)).toHaveText('No goals');
+
+  // A final-state assertion alone misses a stale header during the recheck.
+  const changes = await preview(proof).evaluateHandle(node => {
+    const heading = node.querySelector('.lean-title');
+    const notice = node.querySelector('.lean-run-notice');
+    const colors = new Set([getComputedStyle(heading).color]);
+    let removed = false;
+    const observer = new MutationObserver(records => {
+      colors.add(getComputedStyle(heading).color);
+      if (records.some(r => r.target === notice && r.removedNodes.length)) removed = true;
+    });
+    observer.observe(node, { attributes: true, childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      return { colors: [...colors], removed };
+    };
+  });
+  const initial = await title(proof).evaluate(el => getComputedStyle(el).color);
+  for (const tactic of ['simp', 'rfl']) {
+    const checks = () => lab.traffic.previews.filter(id => id === 'exercise-1').length;
+    const before = checks();
+    await editEnd(page, input);
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText(first + tactic);
+    await page.keyboard.press('Control+Enter');
+    await expect(output(input)).toHaveText('No goals');
+    await expect.poll(checks).toBe(before + 1);
+    await expect(preview(proof)).not.toHaveAttribute('aria-busy', 'true');
+    await expectStaleRun(proof);
+  }
+  expect(await changes.evaluate(finish => finish())).toEqual({ colors: [initial], removed: false });
 });
 
 test('rebuilding a withdrawn theorem clears the rerun hint without executing its users', async ({ page, lab }) => {
@@ -375,14 +432,14 @@ test('rebuilding a withdrawn theorem clears the rerun hint without executing its
   await editEnd(page, lab.cell(0));
   await page.keyboard.press('Space');
   await page.keyboard.press('Control+Enter');
-  await expect(proof.locator('.lean-status')).toHaveText('Run with Ctrl+Enter');
+  await expectStaleRun(proof);
   await editEnd(page, check);
   await page.keyboard.press('Control+Enter');
   await expect(output(check)).toContainText('Rerun the cell that defines `seed_one` first');
   await rebuildThrough(page, proof);
   await expect(page.locator('.lean-rebuild')).toContainText('Lean context rebuilt through cell 2.');
   await expect(proof.locator('.lean-status')).toHaveText('Live');
-  await expect(preview(proof)).not.toHaveClass(/lean-needs-run/);
+  await expect(runNotice(proof)).toBeHidden();
   await expect(prompt(proof)).toContainText('[2]');
   await expect(prompt(check)).toContainText('[5]');
   await expect(check.locator('.lean-stale-label')).toBeVisible();
@@ -435,6 +492,7 @@ test('stale outputs and live goals follow dependencies across edits and reruns',
   await expect(lab.cell(3).locator('.lean-stale-label')).toHaveCount(0);
   await expect(label).toBeVisible();
   await expect(status).toHaveText('Stale');
+  await expect(runNotice(proof)).toBeHidden();
   const tooltip = page.getByRole('tooltip').and(page.locator('.lean-stale-hint'));
   for (const badge of [label, status]) {
     await badge.hover();

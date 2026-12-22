@@ -25,6 +25,7 @@ def check_wheel(path: Path):
     share = Path(sys.prefix) / "share" / "jupyter"
     spec = KernelSpecManager().get_kernel_spec("lean_proof")
     assert Path(spec.resource_dir).samefile(share / "kernels" / "lean_proof")
+    assert spec.display_name == "Lean 4"
     assert spec.argv == ["python", "-m", "lean_notebook", "-f", "{connection_file}"]
 
     extensions = get_federated_extensions(jupyter_path("labextensions"))

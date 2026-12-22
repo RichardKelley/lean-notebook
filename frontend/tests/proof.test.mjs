@@ -473,6 +473,28 @@ test('context refreshes preserve the cursor, coalesce and discard obsolete resul
   assert.equal(kernel.requestInspect.mock.calls[2].arguments[0].code, 'example : True := by');
 });
 
+test('an abandoned dependency refresh restores the stale warning', async t => {
+  const { kernel, view } = fixture(t, 'preview');
+  view.preview();
+  await wait(210);
+  const status = view.node.querySelector('.lean-status');
+  const pending = Promise.withResolvers();
+  kernel.requestInspect.mock.mockImplementationOnce(() => pending.promise);
+  view.contextChanged(() => true);
+  view.setStale('An input changed.');
+  await wait(210);
+  assert.equal(view.node.getAttribute('aria-busy'), 'true');
+  assert.equal(status.textContent, 'Live');
+  assert.ok(!view.hasClass('lean-stale'));
+
+  pending.resolve({ content: { status: 'ok', found: false } });
+  await wait(0);
+  assert.equal(view.node.hasAttribute('aria-busy'), false);
+  assert.equal(status.textContent, 'Stale');
+  assert.equal(status.getAttribute('aria-description'), 'An input changed.');
+  assert.ok(view.hasClass('lean-stale'));
+});
+
 test('a dependency update cannot open a preview or bypass a pause', async t => {
   const { panel, view, kernel } = fixture(t, 'preview');
   view.contextChanged(() => true);
@@ -505,6 +527,33 @@ test('a late preview cannot replace a rerun’s error output', async t => {
   await wait(200);
   assert.ok(rerun.isHidden && outputVisible());
   assert.equal(output.node.textContent, 'LeanError');
+  assert.equal(kernel.requestInspect.mock.callCount(), 1);
+});
+
+test('a stale run is separate from the live preview and clears on rebuild', async t => {
+  const { kernel, view } = fixture(t, 'preview');
+  const checked = reply();
+  checked.content.data['application/vnd.lean.proof+json'].needsRun = true;
+  kernel.requestInspect.mock.mockImplementationOnce(async () => checked);
+  view.preview();
+  await wait(210);
+  const status = view.node.querySelector('.lean-status');
+  const notice = view.node.querySelector('.lean-run-notice');
+  view.setStale();
+  assert.equal(status.textContent, 'Live');
+  assert.equal(view.node.querySelector('.lean-title').textContent, 'No goals');
+  assert.equal(notice.getAttribute('role'), 'status');
+  assert.equal(notice.querySelector('strong').textContent, 'Cell is stale.');
+  assert.equal(notice.querySelector('kbd').textContent, 'Ctrl+Enter');
+
+  view.setStale('A required definition is unavailable.');
+  assert.equal(status.textContent, 'Stale');
+  assert.equal(notice.textContent, '');
+  view.setStale();
+  assert.match(notice.textContent, /Cell is stale/);
+  view.setStale(undefined, true);
+  assert.equal(status.textContent, 'Live');
+  assert.equal(notice.textContent, '');
   assert.equal(kernel.requestInspect.mock.callCount(), 1);
 });
 

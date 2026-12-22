@@ -17,6 +17,7 @@ def test_sample_notebook():
     book = nbformat.read(path, as_version=4)
     nbformat.validate(book)
     assert book.metadata.kernelspec.name == KERNEL
+    assert book.metadata.kernelspec.display_name == "Lean 4"
     proofs = [c.source for c in book.cells if c.metadata.get("leanProof")]
     for name in ("swapAnd", "twice_succ"):
         assert any(source.startswith(f"theorem {name} ") for source in proofs)
@@ -177,7 +178,7 @@ def test_lake_notebook_in_path_with_spaces(tmp_path):
 
 
 def test_mathlib_project(monkeypatch):
-    """Opt in with the prepared example from the README. Never download Mathlib in CI."""
+    """Opt in with the example in CONTRIBUTING.md. Never download Mathlib in CI."""
     if not (root := os.getenv("LEAN_NOTEBOOK_MATHLIB_PROJECT")):
         pytest.skip("Set LEAN_NOTEBOOK_MATHLIB_PROJECT to the prepared example directory")
     monkeypatch.chdir(Path(root) / "Lessons" / "Algebra")

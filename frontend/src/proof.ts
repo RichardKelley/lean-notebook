@@ -181,6 +181,7 @@ export class PreviewQueue {
 export class ProofView extends Widget {
   private readonly heading = element('strong', 'lean-title');
   private readonly status = element('span', 'lean-status', 'Live');
+  private readonly runNotice = element('div', 'lean-run-notice');
   private diagnostics: LeanMessage[] = [];
   private readonly body = element('div', 'lean-body');
   private readonly info: Infoview;
@@ -192,6 +193,7 @@ export class ProofView extends Widget {
   private cursor: number;
   private previewCursor?: number;
   private contextReady?: () => boolean;
+  private deferredStale?: string;
   private pending = false;
   private needsRun = false;
 
@@ -206,10 +208,11 @@ export class ProofView extends Widget {
     this.cursor = this.cursorOffset();
     this.addClass('lean-proof');
     this.heading.setAttribute('aria-live', 'polite');
+    this.runNotice.setAttribute('role', 'status');
     const header = element('div', 'lean-header');
     header.append(this.heading, this.status);
     this.info = new Infoview(panel, cell);
-    this.node.append(header, this.body, this.info.inspector);
+    this.node.append(header, this.runNotice, this.body, this.info.inspector);
     const layout = cell.layout as PanelLayout;
     layout.insertWidget(layout.widgets.length - 1, this);
     cell.node.addEventListener('focusin', this.revealProof);
@@ -223,15 +226,33 @@ export class ProofView extends Widget {
   setStale(reason?: string, available = false) {
     // A rebuild can restore the declaration without closing this view.
     if (available) this.needsRun = false;
-    const rerun = this.needsRun && !reason;
-    const hint = rerun
-      ? 'A dependency changed. Run this proof to make its declaration available to later cells.'
-      : reason;
-    if (!updateStaleLabel(this.status, hint, rerun ? 'Run with Ctrl+Enter' : undefined)) return;
-    this.toggleClass('lean-needs-run', rerun);
+    // Keep the header and any existing rerun notice steady while Lean
+    // rechecks this proof. Missing inputs still need an immediate warning.
+    this.deferredStale = reason && this.contextReady?.() ? reason : undefined;
+    if (this.deferredStale) {
+      markDiagnostics(this.cell);
+      return;
+    }
+    this.showRunNotice(this.needsRun && !reason);
+    if (!updateStaleLabel(this.status, reason)) return;
     this.toggleClass('lean-stale', !!reason);
     if (reason) this.info.clear();
     markDiagnostics(this.cell, reason ? [] : this.diagnostics);
+  }
+
+  // The preview can be current even when the last run is stale. Announce
+  // that change once, independently of cursor movement and the goal count.
+  private showRunNotice(show: boolean) {
+    if (show === this.hasClass('lean-needs-run')) return;
+    this.toggleClass('lean-needs-run', show);
+    this.runNotice.replaceChildren();
+    if (show) {
+      this.runNotice.append(
+        element('strong', '', 'Cell is stale.'),
+        ' A dependency of this cell changed. Press ', element('kbd', '', 'Ctrl+Enter'),
+        ' to rerun this cell.'
+      );
+    }
   }
 
   preview() {
@@ -241,6 +262,7 @@ export class ProofView extends Widget {
   contextChanged(ready: () => boolean) {
     if (this.isDisposed || this.isHidden || this.executing || checkingPaused(this.panel) ||
         !this.cell.hasClass('lean-live') || !ready()) return;
+    this.node.setAttribute('aria-busy', 'true');
     this.refresh(ready);
   }
 
@@ -320,6 +342,8 @@ export class ProofView extends Widget {
 
   private manual(message: string) {
     // Keep the last explicit output visible alongside the notice.
+    this.needsRun = false;
+    this.showRunNotice(false);
     this.cell.removeClass('lean-live');
     this.node.dataset.state = 'manual';
     this.heading.textContent = message;
@@ -333,11 +357,11 @@ export class ProofView extends Widget {
   private check = async () => {
     const kernel = this.panel.sessionContext.session?.kernel;
     const ready = this.contextReady;
-    if (this.isDisposed || !kernel || checkingPaused(this.panel) || (ready && !ready())) return;
     const revision = this.revision;
     const current = () => revision === this.revision && kernel === this.panel.sessionContext.session?.kernel &&
       !checkingPaused(this.panel);
     try {
+      if (this.isDisposed || !kernel || checkingPaused(this.panel) || (ready && !ready())) return;
       const code = this.cell.model.sharedModel.getSource();
       // A dependency update must preserve the displayed goal even at offset
       // zero, where an unfocused editor normally defaults to the end.
@@ -359,7 +383,7 @@ export class ProofView extends Widget {
         ? content.data['application/vnd.lean.proof+json'] as unknown as Proof | {error: string} | {manual: string}
         : undefined;
       if (!result || 'error' in result) {
-        throw new Error(result?.error || 'Run this cell with the Lean 4 (proof cells) kernel.');
+        throw new Error(result?.error || 'Run this cell with the Lean 4 kernel.');
       }
       if ('manual' in result) {
         this.manual(result.manual);
@@ -371,12 +395,22 @@ export class ProofView extends Widget {
         !this.cell.isDisposed && this.cell.model.sharedModel.getSource() === code);
       this.checked?.(code, content.status === 'ok' ? content.metadata?.leanDependencies : undefined,
         unknownNames(code, result.messages));
+      this.deferredStale = undefined;
     } catch (error) {
       if (current() && (!ready || ready())) {
+        this.needsRun = false;
+        this.showRunNotice(false);
         markDiagnostics(this.cell);
         this.node.dataset.state = 'error';
         this.heading.textContent = 'Check failed';
         this.body.textContent = String(error);
+      }
+    } finally {
+      if (revision === this.revision) {
+        this.node.removeAttribute('aria-busy');
+        this.contextReady = undefined;
+        // An abandoned refresh hasn't replaced the old goals.
+        if (this.deferredStale) this.setStale(this.deferredStale);
       }
     }
   };
